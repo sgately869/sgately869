@@ -1,0 +1,54 @@
+let
+    Source = Folder.Files("I:\Performance\Cross Directorate\Waiting List Position - Month End\CH3 DATA"),
+    #"Filtered Hidden Files1" = Table.SelectRows(Source, each [Attributes]?[Hidden]? <> true),
+    #"Invoke Custom Function1" = Table.AddColumn(#"Filtered Hidden Files1", "Transform File", each #"Transform File"([Content])),
+    #"Renamed Columns1" = Table.RenameColumns(#"Invoke Custom Function1", {"Name", "Source.Name"}),
+    #"Removed Other Columns1" = Table.SelectColumns(#"Renamed Columns1", {"Source.Name", "Transform File"}),
+    #"Expanded Table Column1" = Table.ExpandTableColumn(#"Removed Other Columns1", "Transform File", Table.ColumnNames(#"Transform File"(#"Sample File"))),
+    #"Changed Type" = Table.TransformColumnTypes(#"Expanded Table Column1",{{"Source.Name", type text}, {"ID", Int64.Type}, {"Record Type", type text}, {"Trust", type text}, {"Hospital Location", type text}, {"Specialty Code", Int64.Type}, {"Specialty", type text}, {"Subspecialty", type text}, {"HCN", type text}, {"Patient MRN No", Int64.Type}, {"Age @ Current Date", Int64.Type}, {"Age @ Run Date", Int64.Type}, {"Trust of Residence", type text}, {"Type", type text}, {"Status", type text}, {"Removal Reason", type any}, {"Funding Stream", type text}, {"Priority", type text}, {"Priority Type", Int64.Type}, {"Referral Received Date", Int64.Type}, {"Original Date", Int64.Type}, {"Current Date", Int64.Type}, {"Expected Provider", type text}, {"Reset Date", type any}, {"Declined Reason", type any}, {"Intended managment/Rfl Type", type text}, {"Days Actively Waiting", Int64.Type}, {"Weeks Actively Waiting", Int64.Type}, {"Weeks Actively Waiting (Raw)", type number}, {"Weeks Waiting Timebands", type text}, {"Appointment Date", type any}, {"Potential Duplicate", type text}, {"WL Effective Date", type date}, {"Department", type text}}),
+    #"Added Custom" = Table.AddColumn(#"Changed Type", "Specialty Grouper", each let
+    SpecialtyValue =
+        if [Specialty] = null then
+            null
+        else
+            Text.Upper(Text.Trim(Text.Clean(Text.From([Specialty])))),
+
+    MUSCList = {
+        "CARDIOLOGY",
+        "DERMATOLOGY",
+        "DIABETES",
+        "ENDOCRINOLOGY",
+        "GASTROENTEROLOGY",
+        "GENERAL MEDICINE",
+        "NEPHROLOGY",
+        "NEUROLOGY",
+        "RESPIRATORY",
+        "RHEUMATOLOGY"
+    },
+
+    SCSList = {
+        "BREAST SURGERY",
+        "EAR,NOSE,&THROAT (ENT)",
+        "EAR,NOSE,&AMP;THROAT (ENT)",
+        "FRACTURES",
+        "GENERAL SURGERY",
+        "HAEMATOLOGY",
+        "ORTHOPAEDICS",
+        "PAIN MANAGEMENT",
+        "UROLOGY"
+    },
+
+    Result =
+        if SpecialtyValue = null or SpecialtyValue = "" then
+            null
+        else if List.Contains(MUSCList, SpecialtyValue) then
+            "MUSC"
+        else if List.Contains(SCSList, SpecialtyValue) then
+            "SCS"
+        else
+            "Other"
+in
+    Result),
+    #"Added Conditional Column" = Table.AddColumn(#"Added Custom", "Adult/Paed Split", each if [#"Age @ Run Date"] <= 15 then "Paed" else "Adult")
+in
+    #"Added Conditional Column"
