@@ -1,0 +1,5 @@
+let
+    Source = Folder.Files("I:\Performance\Cross Directorate\Waiting List Position - Month End\CH1 DATA"),
+    SampleFile = Source{[#"Folder Path"="I:\Performance\Cross Directorate\Waiting List Position - Month End\CH1 DATA\", Name="MAY-26.xlsx"]}[Content]
+in
+    SampleFile
