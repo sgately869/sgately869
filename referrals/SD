@@ -1,69 +1,625 @@
--- Database: Cogito Classic
--- Query Type: Standard Query
--- Optimizations applied: Simplify Expressions, Filter to Where Exists, Use Primary Keys in Clauses, Remove Dimension Tables, Remove Self Joins, Query Consolidation
-SET TRANSACTION ISOLATION LEVEL SNAPSHOT
+CREATE TABLE {{PackageTable eReferralsInfo}}
+  (
+    REFERRAL_ID                         NUMERIC( 18 ) PRIMARY KEY,
+    ONERSREFERRALSFORREVIEW             TINYINT,
+    FIRSTINSTANTONERSREFERRALSFORREVIEW datetime,
+    SENTTRIAGEDECISIONTOERS             TINYINT,
+    FIRSTINSTANTTRIAGEDECISIONSENTTOERS datetime,
+  );
+INSERT INTO {{PackageTable eReferralsInfo}} WITH ( TABLOCK )
+  SELECT   RFL_HX_NON_ITEM_CHANGE.REFERRAL_ID REFERRAL_ID,
+           MAX( CASE WHEN RFL_HX_NON_ITEM_CHANGE.NON_ITEM_CHANGE_C = 519 THEN 1 ELSE 0 END ) ONERSREFERRALSFORREVIEW,
+           MIN( CASE WHEN RFL_HX_NON_ITEM_CHANGE.NON_ITEM_CHANGE_C = 519 THEN RFL_HX_ACT.ACTION_DTTM ELSE NULL END ) FIRSTINSTANTONERSREFERRALSFORREVIEW,
+           MAX( CASE WHEN RFL_HX_NON_ITEM_CHANGE.NON_ITEM_CHANGE_C = 518 THEN 1 ELSE 0 END ) SENTTRIAGEDECISIONTOERS,
+           MIN( CASE WHEN RFL_HX_NON_ITEM_CHANGE.NON_ITEM_CHANGE_C = 518 THEN RFL_HX_ACT.ACTION_DTTM ELSE NULL END ) FIRSTINSTANTTRIAGEDECISIONSENTTOERS
+  FROM     RFL_HX_NON_ITEM_CHANGE
+           INNER JOIN RFL_HX_ACT ON RFL_HX_NON_ITEM_CHANGE.REFERRAL_ID = RFL_HX_ACT.REFERRAL_ID
+                                    AND RFL_HX_NON_ITEM_CHANGE.GROUP_LINE = RFL_HX_ACT.GROUP_LINE
+                                    AND RFL_HX_NON_ITEM_CHANGE.VALUE_LINE = RFL_HX_ACT.VALUE_LINE
+  WHERE    ( RFL_HX_NON_ITEM_CHANGE.NON_ITEM_CHANGE_C = 519
+             OR RFL_HX_NON_ITEM_CHANGE.NON_ITEM_CHANGE_C = 518 )
+           AND RFL_HX_NON_ITEM_CHANGE.REFERRAL_ID > {{LowerBound}}
+           AND RFL_HX_NON_ITEM_CHANGE.REFERRAL_ID <= {{UpperBound}}
+  GROUP BY RFL_HX_NON_ITEM_CHANGE.REFERRAL_ID 
 
-
-SELECT DISTINCT mainResultSet.slice0 ,
-     mainResultSet.slice1 ,
-     mainResultSet.count2 AS count2 ,
-     mainResultSet.count3 AS count3
-FROM  ( 
-    SELECT slice0 ,
-         slice1 ,
-         COUNT_BIG  (  ReferralKey  )  AS count2 ,
-         COUNT_BIG  (  ReferralKey  )  AS count3
-    FROM  ( 
-        SELECT subq0.ReferralKey AS ReferralKey,
-             subq0.slice0 AS slice0 ,
-             subq0.slice1 AS slice1 ,
-            NULL AS count2,
-            NULL AS count3
-        FROM  ( 
-            SELECT RootTable0.ReferralKey AS ReferralKey,
-                 NULL AS slice0MaxValue ,
-                 NULL AS slice1MaxValue ,
-                 NULL AS count2 ,
-                 NULL AS count3 ,
-                 CASE
-                    WHEN  (  RootTable0.ReferredToDepartmentSpecialty = 'Physiotherapy'  )  THEN 0
-                    ELSE 1 END AS slice1 ,
-                 ( 
-                    CASE
-                        WHEN  (   (  RootTable0.ReferredToDepartmentKey = '23427'  )   )  THEN CASE
-                            WHEN  (  RootTable0.ReferredToDepartmentKey = '23427'  )  THEN 0
-                            ELSE 1 END
-                        ELSE 1 END
-                 )  AS slice0
-            FROM dbo.ReferralFact AS RootTable0
-            WHERE  ( 
-                 ( 
-                     (  RootTable0.CreationDateKey < '20261209' AND NOT  (  RootTable0.CreationDateKey < 0  )   )  AND  (  RootTable0.CreationDateKey >= '20260609' OR RootTable0.CreationDateKey < 0  ) 
-                 )  AND  ( 
-                    RootTable0.COUNT = 1 AND RootTable0.PatientDurableKey IN  ( 
-                        SELECT DurableKey
-                        FROM PatientDim
-                        WHERE IsValid = 1 AND IsCurrent = 1 AND IsHistoricalPatient = 0
-                     ) 
-                 )  AND EXISTS  ( 
-                    SELECT 1
-                    FROM dbo.DepartmentBridge AS FilterTable1
-                    INNER JOIN dbo.DepartmentDim AS FilterTable2
-                    ON  (   (  FilterTable1.DepartmentKey = FilterTable2.DepartmentKey  )   ) 
-                    WHERE  ( 
-                          (  FilterTable2.ServiceAreaEpicId = '40'  )  AND  (  RootTable0.ServiceAreaComboKey = FilterTable1.DepartmentComboKey  ) 
-                     ) 
-                 ) 
-             ) 
-         )  subq0
-        WHERE  ( 
-             ( 
-                 (   (  subq0.slice0 <> '1'  )  OR  (  subq0.slice0MaxValue IS NULL  )   )  AND  (   (  subq0.slice1 <> '1'  )  OR  (  subq0.slice1MaxValue IS NULL  )   ) 
-             ) 
-         ) 
-     )  subq
-    WHERE subq.ReferralKey > 0
-    GROUP BY slice0 ,
-     slice1
- )  mainResultSet
-OPTION  (  RECOMPILE, USE HINT  (  'FORCE_DEFAULT_CARDINALITY_ESTIMATION', 'DISABLE_OPTIMIZER_ROWGOAL'  ) , NO_PERFORMANCE_SPOOL  ) 
+UPDATE STATISTICS {{PackageTable eReferralsInfo}};
+SELECT CAST( REFERRAL.REFERRAL_ID AS NUMERIC (18,0) ) NUMERICBASEID,
+       CAST( REFERRAL.PAT_ID AS VARCHAR (50) ) PATIENTID,
+       CAST( REFERRAL_5.FIRST_PAT_ENC_CSN_ID AS VARCHAR (50) ) FIRSTAPPOINTMENTID,
+       CAST( REFERRAL_SOURCE.REF_PROVIDER_ID AS VARCHAR (50) ) REFERREDBYPROVIDERID,
+       CAST( REFERRAL.REFD_BY_LOC_POS_ID AS VARCHAR (50) ) REFERREDBYPLACEOFSERVICEID,
+       CAST( REFERRAL.REFD_BY_DEPT_ID AS VARCHAR (50) ) REFERREDBYDEPARTMENTID,
+       CAST( RefByServiceArea.SERV_AREA_ID AS VARCHAR (50) ) REFERREDBYSERVICEAREAID,
+       CAST( REFERRAL.REFERRAL_PROV_ID AS VARCHAR (50) ) REFERREDTOPROVIDERID,
+       CAST( REFERRAL.REFD_TO_LOC_POS_ID AS VARCHAR (50) ) REFERREDTOPLACEOFSERVICEID,
+       CAST( REFERRAL.REFD_TO_DEPT_ID AS VARCHAR (50) ) REFERREDTODEPARTMENTID,
+       CAST( RefToServiceArea.SERV_AREA_ID AS VARCHAR (50) ) REFERREDTOSERVICEAREAID,
+       CAST( CLARITY_SA.SERV_AREA_ID AS VARCHAR (50) ) SERVICEAREAID,
+       CAST( GeneratingOrder.ORDER_ID AS VARCHAR (50) ) PROCEDUREORDERID,
+       CAST( ReferralCoverages.PrimaryCoverage AS VARCHAR (50) ) PRIMARYCOVERAGEID,
+       CAST( ReferralCoverages.SecondaryCoverage AS VARCHAR (50) ) SECONDARYCOVERAGEID,
+       CAST( ReferralCoverages.TertiaryCoverage AS VARCHAR (50) ) TERTIARYCOVERAGEID,
+       CAST( PrimaryDiagnosis.DX_ID AS VARCHAR (50) ) PRIMARYDIAGNOSISID,
+       CAST( PrimaryProcedure.PROC_ID AS VARCHAR (50) ) PRIMARYPROCEDURE,
+       COALESCE( TurnAroundTimes.Creation,REFERRAL.ENTRY_DATE ) CREATIONINSTANT,
+       REFERRAL.START_DATE STARTINSTANT,
+       REFERRAL.EXP_DATE EXPIRATIONINSTANT,
+       TurnAroundTimes.FirstAuth FIRSTAUTHORIZATIONINSTANT,
+       TurnAroundTimes.FirstAssign FIRSTASSIGNINSTANT,
+       TurnAroundTimes.FirstTriage FIRSTTRIAGEINSTANT,
+       TurnAroundTimes.LastTriage LASTTRIAGEINSTANT,
+       ReferralPhoneCall.ReferralCallTime FIRSTCALLMADEINSTANT,
+       COALESCE( firstPatEncEsAudAct.ES_AUDIT_TIME,firstPatEnc.ENTRY_TIME ) FIRSTAPPTCREATEDINSTANT,
+       COALESCE( firstPatEnc.APPT_TIME,firstPatEncHsp.HOSP_ADMSN_TIME,firstPatEncHsp.EXP_ADMISSION_TIME,firstPatEnc.CONTACT_DATE ) FIRSTAPPTINSTANT,
+       COALESCE( lastPatEnc.APPT_TIME,lastPatEncHsp.HOSP_ADMSN_TIME,lastPatEncHsp.EXP_ADMISSION_TIME,lastPatEnc.CONTACT_DATE ) LASTAPPTINSTANT,
+       BusinessDaysDiff.CREATIONTOSCHEDDATE CREATETOSCHEDDATE,
+       BusinessDaysDiff.CREATIONTOFIRSTAUTH CREATETOFIRSTAUTH,
+       BusinessDaysDiff.CREATIONTOFIRSTAPPT CREATETOFIRSTAPPT,
+       BusinessDaysDiff.CREATIONTOLASTTRIAGE CREATETOLASTTRIAGE,
+       BusinessDaysDiff.SCHEDDATETOFIRSTAUTH SCHEDTOFIRSTAUTH,
+       BusinessDaysDiff.SCHEDDATETOFIRSTAPPT SCHEDTOFIRSTAPPT,
+       BusinessDaysDiff.FIRSTAUTHTOSCHEDDATE FIRSTAUTHTOSCHED,
+       BusinessDaysDiff.FIRSTAUTHTOFIRSTAPPT FIRSTAUTHTOAPPT,
+       BusinessDaysDiff.STARTDATETOFIRSTAPPT STARTTOFIRSTAPPT,
+       CAST( REFERRAL.EXTERNAL_ID_NUM AS VARCHAR (50) ) EXTERNALNUMBER,
+       CAST( REFERRAL.AUTH_NUM AS VARCHAR (300) ) REFERRALAUTHNUM,
+       CAST( ReferralCoverages.PrimaryCoverageAuthNum AS VARCHAR (300) ) PRIMARYCOVERAGEAUTHNUM,
+       CAST( ReferralCoverages.SecondaryCoverageAuthNum AS VARCHAR (300) ) SECONDCOVERAGEAUTHNUM,
+       CAST( ReferralCoverages.TertiaryCoverageAuthNum AS VARCHAR (300) ) THIRDCOVERAGEAUTHNUM,
+       CAST( CASE
+               WHEN REFERRAL_2.TRIAGE_DECISION_C = 1 THEN 1
+               ELSE 0
+             END AS INT ) ACCEPTED,
+       CAST( CASE
+               WHEN REFERRAL_2.TRIAGE_DECISION_C = 2 THEN 1
+               ELSE 0
+             END AS INT ) REJECTED,
+       CAST( CASE
+               WHEN TriageInfo.Redirected = 1 THEN 1
+               ELSE 0
+             END AS INT ) REDIRECTED,
+       CAST( CASE
+               WHEN GeneratingOrder.ORDER_ID IS NOT NULL THEN 1
+               ELSE 0
+             END AS INT ) GENERATEDBYORDER,
+       CAST( CASE
+               WHEN REFERRAL_WQ_ITEMS.REFERRAL_ID IS NOT NULL THEN 1
+               ELSE 0
+             END AS INT ) INANYWORKQUEUE,
+       CAST( CASE
+               WHEN REFERRAL.RFL_CLASS_C = 1 THEN 1
+               ELSE 0
+             END AS INT ) INTERNAL,
+       CAST( CASE
+               WHEN REFERRAL_5.FIRST_PAT_ENC_CSN_ID IS NOT NULL THEN 1
+               ELSE 0
+             END AS INT ) LINKEDTOVISIT,
+       CAST( CASE
+               WHEN REFERRAL.RFL_STATUS_C IS NULL THEN '*Unspecified'
+               WHEN ZC_RFL_STATUS.RFL_STATUS_C IS NULL THEN '*Unknown'
+               ELSE ZC_RFL_STATUS.NAME
+             END AS VARCHAR (300) ) "STATUS",
+       CAST( CASE
+               WHEN REFERRAL.RFL_STATUS_C = 1 THEN CASE
+                                                     WHEN REFERRAL.AUTH_RSN_C IS NULL THEN '*Unspecified'
+                                                     WHEN ZC_RFL_AUTH_RSN.AUTH_RSN_C IS NULL THEN '*Unknown'
+                                                     ELSE ZC_RFL_AUTH_RSN.NAME
+                                                   END
+               WHEN REFERRAL.RFL_STATUS_C = 3 THEN CASE
+                                                     WHEN REFERRAL.PEND_RSN_C IS NULL THEN '*Unspecified'
+                                                     WHEN ZC_RFL_PEND_RSN.PEND_RSN_C IS NULL THEN '*Unknown'
+                                                     ELSE ZC_RFL_PEND_RSN.NAME
+                                                   END
+               WHEN REFERRAL.RFL_STATUS_C = 4 THEN CASE
+                                                     WHEN REFERRAL_3.CANCEL_RSN_C IS NULL THEN '*Unspecified'
+                                                     WHEN ZC_RFL_CANCEL_RSN.RFL_CANCEL_RSN_C IS NULL THEN '*Unknown'
+                                                     ELSE ZC_RFL_CANCEL_RSN.NAME
+                                                   END
+               WHEN REFERRAL.RFL_STATUS_C = 5 THEN CASE
+                                                     WHEN REFERRAL.DENY_RSN_C IS NULL THEN '*Unspecified'
+                                                     WHEN ZC_RFL_DENY_RSN.DENY_RSN_C IS NULL THEN '*Unknown'
+                                                     ELSE ZC_RFL_DENY_RSN.NAME
+                                                   END
+               WHEN REFERRAL.RFL_STATUS_C = 6 THEN CASE
+                                                     WHEN REFERRAL.CLOSE_RSN_C IS NULL THEN '*Unspecified'
+                                                     WHEN ZC_RFL_CLOSE_RSN.RFL_CLOSE_RSN_C IS NULL THEN '*Unknown'
+                                                     ELSE ZC_RFL_CLOSE_RSN.NAME
+                                                   END
+               ELSE '*Not Applicable'
+             END AS VARCHAR (300) ) STATUSREASON,
+       CAST( CASE
+               WHEN REFERRAL.SCHED_STATUS_C IS NULL THEN '*Unspecified'
+               WHEN ZC_SCHED_STATUS.SCHED_STATUS_C IS NULL THEN '*Unknown'
+               ELSE ZC_SCHED_STATUS.NAME
+             END AS VARCHAR (300) ) SCHEDULINGSTATUS,
+       CAST( CASE
+               WHEN REFERRAL.RFL_TYPE_C IS NULL THEN '*Unspecified'
+               WHEN ZC_RFL_TYPE.RFL_TYPE_C IS NULL THEN '*Unknown'
+               ELSE ZC_RFL_TYPE.NAME
+             END AS VARCHAR (300) ) "TYPE",
+       CAST( CASE
+               WHEN ReferralReasons.REFERRAL_ID IS NULL THEN ''
+               WHEN ReferralReasons.FirstReason IS NULL THEN '*Unspecified'
+               WHEN FirstReasonCategory.RSN_FOR_RFL_C IS NULL THEN '*Unknown'
+               ELSE FirstReasonCategory.NAME
+             END AS VARCHAR (300) ) FIRSTREASONFORREFERRAL,
+       CAST( CASE
+               WHEN ReferralReasons.REFERRAL_ID IS NULL THEN ''
+               WHEN ReferralReasons.SecondReason IS NULL THEN '*Unspecified'
+               WHEN SecondReasonCategory.RSN_FOR_RFL_C IS NULL THEN '*Unknown'
+               ELSE SecondReasonCategory.NAME
+             END AS VARCHAR (300) ) SECONDREASONFORREFERRAL,
+       CAST( CASE
+               WHEN ReferralReasons.REFERRAL_ID IS NULL THEN ''
+               WHEN ReferralReasons.ThirdReason IS NULL THEN '*Unspecified'
+               WHEN ThirdReasonCategory.RSN_FOR_RFL_C IS NULL THEN '*Unknown'
+               ELSE ThirdReasonCategory.NAME
+             END AS VARCHAR (300) ) THIRDREASONFORREFERRAL,
+       CAST( CASE
+               WHEN REFERRAL.RFL_CLASS_C IS NULL THEN '*Unspecified'
+               WHEN ZC_RFL_CLASS.RFL_CLASS_C IS NULL THEN '*Unknown'
+               ELSE ZC_RFL_CLASS.NAME
+             END AS VARCHAR (300) ) CLASS,
+       CAST( CASE
+               WHEN REFERRAL.PRIORITY_C IS NULL THEN '*Unspecified'
+               WHEN ZC_RFL_PRIORITY.PRIORITY_C IS NULL THEN '*Unknown'
+               ELSE ZC_RFL_PRIORITY.NAME
+             END AS VARCHAR (300) ) "PRIORITY",
+       CASE
+         WHEN REFERRAL.ENTRY_SOURCE_C IS NULL THEN '*Unspecified'
+         WHEN ZC_ENTRY_SOURCE.ENTRY_SOURCE_C IS NULL THEN '*Unknown'
+         ELSE ZC_ENTRY_SOURCE.NAME
+       END "ENTRYSOURCE",
+       CASE
+         WHEN REFERRAL_5.RFL_ENTRY_SOURCE_TYPE_C IS NULL THEN '*Unspecified'
+         WHEN ZC_RFL_ENTRY_SOURCE_TYPE.RFL_ENTRY_SOURCE_TYPE_C IS NULL THEN '*Unknown'
+         ELSE ZC_RFL_ENTRY_SOURCE_TYPE.NAME
+       END "ENTRYSOURCETYPE",
+       CAST( CASE
+               WHEN REFERRAL_2.SUSPECTED_CANCER_YN = 'Y' THEN 1
+               ELSE 0
+             END AS INT ) SUSPECTEDCANCER,
+       CAST( CASE
+               WHEN REFERRAL_2.CANCER_RFL_TYPE_C IS NULL THEN '*Unspecified'
+               WHEN ZC_CANCER_RFL_TYPE.CANCER_RFL_TYPE_C IS NULL THEN '*Unknown'
+               ELSE ZC_CANCER_RFL_TYPE.NAME
+             END AS VARCHAR (300) ) CANCERRFLTYPE,
+       REFERRAL_2.CANCER_REFER_DATE CANCERRFLDATE,
+       REFERRAL_2.CANCER_RFL_TYPE_C CANCERRFLTYPEKEY,
+       CAST( CASE
+               WHEN REFERRAL.AUTH_RSN_C IS NULL THEN '*Unspecified'
+               WHEN ZC_RFL_AUTH_RSN.AUTH_RSN_C IS NULL THEN '*Unknown'
+               ELSE ZC_RFL_AUTH_RSN.NAME
+             END AS VARCHAR (300) ) AUTHORIZEDREASON,
+       CAST( CASE
+               WHEN REFERRAL.DENY_RSN_C IS NULL THEN '*Unspecified'
+               WHEN ZC_RFL_DENY_RSN.DENY_RSN_C IS NULL THEN '*Unknown'
+               ELSE ZC_RFL_DENY_RSN.NAME
+             END AS VARCHAR (300) ) DENIEDREASON,
+       CAST( CASE
+               WHEN REFERRAL.CLOSE_RSN_C IS NULL THEN '*Unspecified'
+               WHEN ZC_RFL_CLOSE_RSN.RFL_CLOSE_RSN_C IS NULL THEN '*Unknown'
+               ELSE ZC_RFL_CLOSE_RSN.NAME
+             END AS VARCHAR (300) ) CLOSEREASON,
+       CAST( CASE
+               WHEN REFERRAL_3.CANCEL_RSN_C IS NULL THEN '*Unspecified'
+               WHEN ZC_RFL_CANCEL_RSN.RFL_CANCEL_RSN_C IS NULL THEN '*Unknown'
+               ELSE ZC_RFL_CANCEL_RSN.NAME
+             END AS VARCHAR (300) ) CANCELREASON,
+       CAST( CASE
+               WHEN REFERRAL.PEND_RSN_C IS NULL THEN '*Unspecified'
+               WHEN ZC_RFL_PEND_RSN.PEND_RSN_C IS NULL THEN '*Unknown'
+               ELSE ZC_RFL_PEND_RSN.NAME
+             END AS VARCHAR (300) ) PENDINGREASON,
+       CAST( CASE
+               WHEN REFERRAL_2.TRIAGE_DECISION_C IS NULL THEN '*Unspecified'
+               WHEN ZC_TRIAGE_DECISION.TRIAGE_DECISION_C IS NULL THEN '*Unknown'
+               ELSE ZC_TRIAGE_DECISION.NAME
+             END AS VARCHAR (300) ) CURRENTTRIAGEDECISION,
+       CAST( CASE
+               WHEN REFERRAL_6.RFL_TRIAGE_STATUS_C IS NULL THEN '*Unspecified'
+               WHEN ZC_REFERRAL_TRIAGE_STATUS.REFERRAL_TRIAGE_STATUS_C IS NULL THEN '*Unknown'
+               ELSE ZC_REFERRAL_TRIAGE_STATUS.NAME
+             END AS VARCHAR (300) ) TRIAGESTATUS,
+       CAST( CASE
+               WHEN REFERRAL_6.RFL_TRIAGE_STATUS_REASON_C IS NULL THEN '*Unspecified'
+               WHEN ZC_RFL_TRIAGE_STATUS_RSN.RFL_TRIAGE_STATUS_RSN_C IS NULL THEN '*Unknown'
+               ELSE ZC_RFL_TRIAGE_STATUS_RSN.NAME
+             END AS VARCHAR (300) ) TRIAGESTATUSREASON,
+       CAST( CASE
+               WHEN REFERRAL_2.REJECT_REASON_C IS NULL THEN '*Unspecified'
+               WHEN ZC_REJECT_REASON.REJECT_REASON_C IS NULL THEN '*Unknown'
+               ELSE ZC_REJECT_REASON.NAME
+             END AS VARCHAR (300) ) TRIAGEREJECTIONREASON,
+       CAST( CASE
+               WHEN REFERRAL.REFD_TO_SPEC_C IS NULL THEN '*Unspecified'
+               WHEN ZC_REFD_TO_SPEC.REFD_TO_SPEC_C IS NULL THEN '*Unknown'
+               ELSE ZC_REFD_TO_SPEC.NAME
+             END AS VARCHAR (300) ) REFERREDTODEPARTMENTSPECIALTY,
+       CAST( REFERRAL.REFD_TO_SPEC_C AS VARCHAR (41) ) REFERREDTODEPSPECIALTYCATID,
+       CAST( CASE
+               WHEN REFERRAL.PROV_SPEC_C IS NULL THEN '*Unspecified'
+               WHEN ZC_RFL_PROV_SPEC.PROV_SPEC_C IS NULL THEN '*Unknown'
+               ELSE ZC_RFL_PROV_SPEC.NAME
+             END AS VARCHAR (300) ) REFERREDTOPROVIDERSPECIALTY,
+       CAST( REFERRAL.PROV_SPEC_C AS VARCHAR (41) ) REFERREDTOPROVSPECIALTYCATID,
+       CAST( REFERRAL.REQUEST_NUM_VISITS AS INT ) NUMBEROFREQUESTEDVISITS,
+       CAST( REFERRAL.AUTH_NUM_OF_VISITS AS INT ) NUMBEROFAUTHORIZEDVISITS,
+       CAST( REFERRAL.SCHED_NUM_VISITS AS INT ) NUMBEROFSCHEDULEDVISITS,
+       CAST( REFERRAL.AUTH_NUM_OF_VISITS - REFERRAL.SCHED_NUM_VISITS AS INT ) NUMBEROFREMAININGVISITS,
+       CAST( TurnAroundTimes.AuthorizedThroughASA AS INT ) AUTHORIZEDTHROUGHASA,
+       CAST( CASE
+               WHEN REFERRAL_4.RFL_LEAKED_RSN_C IS NULL THEN '*Unspecified'
+               WHEN ZC_RFL_LEAKED_RSN.RFL_LEAKED_RSN_C IS NULL THEN '*Unknown'
+               ELSE ZC_RFL_LEAKED_RSN.NAME
+             END AS VARCHAR (300) ) LEAKEDREASON,
+       CAST( CASE
+               WHEN REFERRAL_4.RFL_NET_LVL_C IS NULL THEN '*Unspecified'
+               WHEN ZC_ADJ_NET_STATUS.ADJ_NET_STATUS_C IS NULL THEN '*Unknown'
+               ELSE ZC_ADJ_NET_STATUS.NAME
+             END AS VARCHAR (300) ) NETWORKLEVEL,
+       CAST( CASE
+               WHEN REFERRAL_4.IS_LEAKED_YN = 'Y' THEN 1
+               WHEN REFERRAL_4.IS_LEAKED_YN = 'N' THEN 0
+               ELSE NULL
+             END AS INT ) ISLEAKED,
+       CAST( CASE
+               WHEN REFERRAL_4.REFERRED_TO_STAND_SPEC_C IS NULL THEN '*Unspecified'
+               WHEN ZC_STAND_DEP_SPEC.STAND_DEP_SPEC_C IS NULL THEN '*Unknown'
+               ELSE ZC_STAND_DEP_SPEC.NAME
+             END AS VARCHAR (300) ) REFERREDTOSPECIALTY,
+       CAST( CASE
+               WHEN REFERRAL.ACTUAL_NUM_VISITS > 0
+                    OR REFERRAL_2.AP_CLAIM_COUNT > 0 THEN 1
+               ELSE 0
+             END AS INT ) ISCOMPLETE,
+       CAST( CASE
+               WHEN REFERRAL_2.RFL_SOURCE_TYPE_C IS NULL THEN '*Unspecified'
+               WHEN ZC_SOURCE_TYPE.SOURCE_TYPE_C IS NULL THEN '*Unknown'
+               ELSE ZC_SOURCE_TYPE.NAME
+             END AS VARCHAR (300) ) REFERRALSOURCETYPE,
+       CAST( CASE
+               WHEN REFERRAL_2.SOURCE_MEDIUM_C IS NULL THEN '*Unspecified'
+               WHEN ZC_SOURCE_MEDIUM.SOURCE_MEDIUM_C IS NULL THEN '*Unknown'
+               ELSE ZC_SOURCE_MEDIUM.NAME
+             END AS VARCHAR (300) ) REFERRALSOURCEMEDIUM,
+       CAST( CASE
+               WHEN REFERRAL_2.ELECTIVE_ADM_TYP_C IS NULL THEN '*Unspecified'
+               WHEN ZC_ELECT_ADMSN_TYPE.ELECT_ADMSN_TYPE_C IS NULL THEN '*Unknown'
+               ELSE ZC_ELECT_ADMSN_TYPE.NAME
+             END AS VARCHAR (300) ) REFERRALELECTADMSNTYPE,
+       CAST( CASE
+               WHEN REFERRAL_2.PAT_ADMIN_CAT_C IS NULL THEN '*Unspecified'
+               WHEN ZC_PAT_ADMIN_CAT.PAT_ADMIN_CAT_C IS NULL THEN '*Unknown'
+               ELSE ZC_PAT_ADMIN_CAT.NAME
+             END AS VARCHAR (300) ) REFERRALPATADMINCAT,
+       REFERRAL_2.ELECTIVE_PLANNED_DT ELECTIVEADMISSIONTARGETDATE,
+       eReferralsInfo.ONERSREFERRALSFORREVIEW OnERSReferralsForReview,
+       eReferralsInfo.FIRSTINSTANTONERSREFERRALSFORREVIEW FirstInstantOnERSReferralsForReview,
+       eReferralsInfo.SENTTRIAGEDECISIONTOERS SentTriageDecisionToERS,
+       eReferralsInfo.FIRSTINSTANTTRIAGEDECISIONSENTTOERS FirstInstantTriageDecisionSentToERS,
+       CAST( F_REFERRAL_PRICE.PROF_CHARGE AS NUMERIC (18,2) ) PROFESSIONALCHARGEAMOUNT,
+       CAST( F_REFERRAL_PRICE.HSP_CHARGE AS NUMERIC (18,2) ) HOSPITALCHARGEAMOUNT,
+       CAST( F_REFERRAL_PRICE.PROF_CHARGE AS NUMERIC (18,2) ) PROFESSIONALCHARGEESTIMATE,
+       CAST( F_REFERRAL_PRICE.HSP_CHARGE AS NUMERIC (18,2) ) HOSPITALCHARGEESTIMATE,
+       REFERRAL_4.CLOSE_THE_LOOP_DTTM CLOSETHELOOPDATETIME,
+       CAST( CASE
+               WHEN REFERRAL_4.CLOSE_THE_LOOP_DTTM IS NOT NULL THEN 1
+               ELSE 0
+             END AS INT ) ISLOOPCLOSED,
+       REFERRAL.PRIORITY_C PRIORITYKEY,
+       REFERRAL_2.RFL_SOURCE_TYPE_C SOURCEKEY,
+       REFERRAL.EXT_REF_DATE RECEIVEDDATE,
+       COALESCE( REFERRAL_2.UBRN,'*Unspecified' ) UBRN,
+       TurnAroundTimes.LastClose CLOSEDATE,
+       REFERRAL.RFL_TYPE_C TYPEKEY,
+       CASE
+         WHEN REFERRAL_6.RFL_TRI_FIRST_IB_UTC_DTTM IS NULL
+              OR TurnAroundTimes.CreationUTC IS NULL THEN NULL
+         ELSE DATEDIFF( DAY,TurnAroundTimes.CreationUTC,REFERRAL_6.RFL_TRI_FIRST_IB_UTC_DTTM )
+       END AS CREATIONTOFIRSTTRIAGEMSG,
+       CASE
+         WHEN REFERRAL_6.RFL_TRI_LATEST_IB_UTC_DTTM IS NULL
+              OR TurnAroundTimes.LastTriageUTC IS NULL THEN NULL
+         WHEN TurnAroundTimes.LastTriageUTC < REFERRAL_6.RFL_TRI_LATEST_IB_UTC_DTTM THEN NULL
+         ELSE DATEDIFF( DAY,REFERRAL_6.RFL_TRI_LATEST_IB_UTC_DTTM,TurnAroundTimes.LastTriageUTC )
+       END AS LATESTTRIAGEMSGTODECISION,
+       CAST( REFERRAL.PCP_PROV_ID AS VARCHAR (50) ) "PatientGP_X",
+       CASE
+         WHEN ( MONTH( COALESCE(TurnAroundTimes.Creation,REFERRAL.ENTRY_DATE) ) < MONTH( PAT_X.BIRTH_DATE ) )
+              OR ( MONTH( COALESCE(TurnAroundTimes.Creation,REFERRAL.ENTRY_DATE) ) = MONTH( PAT_X.BIRTH_DATE )
+                   AND DAY( COALESCE(TurnAroundTimes.Creation,REFERRAL.ENTRY_DATE) ) < DAY( PAT_X.BIRTH_DATE ) ) THEN DATEDIFF( YEAR,PAT_X.BIRTH_DATE,COALESCE(TurnAroundTimes.Creation,REFERRAL.ENTRY_DATE) ) - 1
+         ELSE DATEDIFF( YEAR,PAT_X.BIRTH_DATE,COALESCE(TurnAroundTimes.Creation,REFERRAL.ENTRY_DATE) )
+       END AGEINYEARSATREFERRALCREATION_X,
+       REFERRAL.EXT_REF_DATE ExtReferringInstant_X,
+       CONVERT( VARCHAR ,REFERRAL.DECISION_DATE,105 ) DecisionDate_X,
+       REFERRAL_2.CREATION_DEPT_ID CreationDepartmentKey_X
+FROM   REFERRAL
+       LEFT OUTER JOIN REFERRAL_2 ON REFERRAL.REFERRAL_ID = REFERRAL_2.REFERRAL_ID
+       LEFT OUTER JOIN REFERRAL_3 ON REFERRAL.REFERRAL_ID = REFERRAL_3.REFERRAL_ID
+       LEFT OUTER JOIN REFERRAL_4 ON REFERRAL.REFERRAL_ID = REFERRAL_4.REFERRAL_ID
+       LEFT OUTER JOIN F_REFERRAL_PRICE ON REFERRAL.REFERRAL_ID = F_REFERRAL_PRICE.REFERRAL_ID
+       LEFT OUTER JOIN REFERRAL_5 ON REFERRAL.REFERRAL_ID = REFERRAL_5.REFERRAL_ID
+       LEFT OUTER JOIN REFERRAL_6 ON REFERRAL.REFERRAL_ID = REFERRAL_6.REFERRAL_ID
+       LEFT OUTER JOIN CLARITY_SA ON REFERRAL.SERV_AREA_ID = CLARITY_SA.SERV_AREA_ID
+       LEFT OUTER JOIN CLARITY_SA RefByServiceArea ON REFERRAL_4.REF_BY_EAF_ID = RefByServiceArea.SERV_AREA_ID
+       LEFT OUTER JOIN CLARITY_SA RefToServiceArea ON REFERRAL_4.REF_TO_EAF_ID = RefToServiceArea.SERV_AREA_ID
+       LEFT OUTER JOIN PAT_ENC firstPatEnc ON firstPatEnc.PAT_ENC_CSN_ID = REFERRAL_5.FIRST_PAT_ENC_CSN_ID
+       LEFT OUTER JOIN PAT_ENC_HSP firstPatEncHsp ON firstPatEncHsp.PAT_ENC_CSN_ID = REFERRAL_5.FIRST_PAT_ENC_CSN_ID
+       LEFT OUTER JOIN PAT_ENC_ES_AUD_ACT firstPatEncEsAudAct ON firstPatEncEsAudAct.PAT_ENC_CSN_ID = REFERRAL_5.FIRST_PAT_ENC_CSN_ID
+                                                                 AND firstPatEncEsAudAct.LINE = 1
+       LEFT OUTER JOIN PAT_ENC lastPatEnc ON lastPatEnc.PAT_ENC_CSN_ID = REFERRAL_5.LAST_PAT_ENC_CSN_ID
+       LEFT OUTER JOIN PAT_ENC_HSP lastPatEncHsp ON lastPatEncHsp.PAT_ENC_CSN_ID = REFERRAL_5.LAST_PAT_ENC_CSN_ID
+       LEFT OUTER JOIN REFERRAL_SOURCE ON REFERRAL.REFERRING_PROV_ID = REFERRAL_SOURCE.REFERRING_PROV_ID
+       LEFT OUTER JOIN ( SELECT   REFERRAL_ORDER_ID.REFERRAL_ID,
+                                  MAX( REFERRAL_ORDER_ID.ORDER_ID ) ORDER_ID
+                         FROM     REFERRAL_ORDER_ID
+                                  INNER JOIN ORDER_METRICS ON REFERRAL_ORDER_ID.ORDER_ID = ORDER_METRICS.ORDER_ID
+                         WHERE    ORDER_METRICS.ORDER_SOURCE_C IS NULL
+                                  OR ORDER_METRICS.ORDER_SOURCE_C <> 21
+                                     AND REFERRAL_ORDER_ID.REFERRAL_ID > {{LowerBound}}
+                                     AND REFERRAL_ORDER_ID.REFERRAL_ID <= {{UpperBound}}
+                         GROUP BY REFERRAL_ORDER_ID.REFERRAL_ID ) GeneratingOrder ON REFERRAL.REFERRAL_ID = GeneratingOrder.REFERRAL_ID
+       LEFT OUTER JOIN ( SELECT   REFERRAL_ID
+                         FROM     REFERRAL_WQ_ITEMS
+                         WHERE    ITEM_ID IS NOT NULL
+                                  AND RELEASE_DATE IS NULL
+                                  AND REFERRAL_ID > {{LowerBound}}
+                                  AND REFERRAL_ID <= {{UpperBound}}
+                         GROUP BY REFERRAL_ID ) REFERRAL_WQ_ITEMS ON REFERRAL.REFERRAL_ID = REFERRAL_WQ_ITEMS.REFERRAL_ID
+       LEFT OUTER JOIN ( SELECT   AdjustedCoverages.REFERRAL_ID,
+                                  MAX( CASE WHEN AdjustedCoverages.FilingOrder = 1 THEN AdjustedCoverages.CVG_ID ELSE NULL END ) PrimaryCoverage,
+                                  MAX( CASE WHEN AdjustedCoverages.FilingOrder = 1 THEN AdjustedCoverages.CARRIER_AUTH_CMT ELSE NULL END ) PrimaryCoverageAuthNum,
+                                  MAX( CASE WHEN AdjustedCoverages.FilingOrder = 2 THEN AdjustedCoverages.CVG_ID ELSE NULL END ) SecondaryCoverage,
+                                  MAX( CASE WHEN AdjustedCoverages.FilingOrder = 2 THEN AdjustedCoverages.CARRIER_AUTH_CMT ELSE NULL END ) SecondaryCoverageAuthNum,
+                                  MAX( CASE WHEN AdjustedCoverages.FilingOrder = 3 THEN AdjustedCoverages.CVG_ID ELSE NULL END ) TertiaryCoverage,
+                                  MAX( CASE WHEN AdjustedCoverages.FilingOrder = 3 THEN AdjustedCoverages.CARRIER_AUTH_CMT ELSE NULL END ) TertiaryCoverageAuthNum
+                         FROM     ( SELECT REFERRAL_CVG.REFERRAL_ID,
+                                           REFERRAL_CVG.CVG_ID,
+                                           REFERRAL_CVG.CARRIER_AUTH_CMT,
+                                           ROW_NUMBER( ) OVER ( PARTITION BY REFERRAL_CVG.REFERRAL_ID ORDER BY REFERRAL_CVG.LINE ) FilingOrder
+                                    FROM   REFERRAL_CVG
+                                    WHERE  REFERRAL_CVG.CVG_USED_YN = 'Y'
+                                           AND REFERRAL_CVG.REFERRAL_ID > {{LowerBound}}
+                                           AND REFERRAL_CVG.REFERRAL_ID <= {{UpperBound}} ) AdjustedCoverages
+                         GROUP BY AdjustedCoverages.REFERRAL_ID ) ReferralCoverages ON REFERRAL.REFERRAL_ID = ReferralCoverages.REFERRAL_ID
+       LEFT OUTER JOIN ( SELECT REFERRAL_DX.REFERRAL_ID,
+                                REFERRAL_DX.DX_ID
+                         FROM   REFERRAL_DX
+                         WHERE  REFERRAL_DX.LINE = 1
+                                AND REFERRAL_DX.REFERRAL_ID > {{LowerBound}}
+                                AND REFERRAL_DX.REFERRAL_ID <= {{UpperBound}} ) PrimaryDiagnosis ON REFERRAL.REFERRAL_ID = PrimaryDiagnosis.REFERRAL_ID
+       LEFT OUTER JOIN ( SELECT REFERRAL_ORDER_ID.REFERRAL_ID,
+                                ORDER_PROC.PROC_ID
+                         FROM   REFERRAL_ORDER_ID
+                                INNER JOIN ORDER_PROC ON REFERRAL_ORDER_ID.ORDER_ID = ORDER_PROC.ORDER_PROC_ID
+                         WHERE  REFERRAL_ORDER_ID.LINE = 1
+                                AND REFERRAL_ORDER_ID.REFERRAL_ID > {{LowerBound}}
+                                AND REFERRAL_ORDER_ID.REFERRAL_ID <= {{UpperBound}} ) PrimaryProcedure ON REFERRAL.REFERRAL_ID = PrimaryProcedure.REFERRAL_ID
+       LEFT OUTER JOIN ( SELECT   REFERRAL_HIST.REFERRAL_ID,
+                                  MAX( CASE WHEN REFERRAL_HIST.CHANGE_TYPE_C = 1 THEN COALESCE(REFERRAL_HIST.CHANGE_LOCAL_DTTM,REFERRAL_HIST.CHANGE_DATETIME) ELSE NULL END ) Creation,
+                                  MAX( CASE WHEN REFERRAL_HIST.CHANGE_TYPE_C = 1 THEN REFERRAL_HIST.CHANGE_DATETIME ELSE NULL END ) CreationUTC,
+                                  MIN( CASE WHEN REFERRAL_HIST.CHANGE_TYPE_C IN (39,53) AND REFERRAL_HIST.AUTH_HX_ITEM_VALUE = '1' THEN COALESCE(REFERRAL_HIST.CHANGE_LOCAL_DTTM,REFERRAL_HIST.CHANGE_DATETIME) ELSE NULL END ) FirstAuth,
+                                  MAX( CASE WHEN REFERRAL_HIST.CHANGE_TYPE_C = 39 AND REFERRAL_HIST.AUTH_HX_ITEM_VALUE = '1' THEN 1 ELSE 0 END ) AuthorizedThroughASA,
+                                  MIN( CASE WHEN REFERRAL_HIST.CHANGE_TYPE_C = 51 THEN COALESCE(REFERRAL_HIST.CHANGE_LOCAL_DTTM,REFERRAL_HIST.CHANGE_DATETIME) ELSE NULL END ) FirstAssign,
+                                  MIN( CASE WHEN REFERRAL_HIST.CHANGE_TYPE_C = 123 THEN COALESCE(REFERRAL_HIST.CHANGE_LOCAL_DTTM,REFERRAL_HIST.CHANGE_DATETIME) ELSE NULL END ) FirstTriage,
+                                  MAX( CASE WHEN REFERRAL_HIST.CHANGE_TYPE_C = 123 THEN COALESCE(REFERRAL_HIST.CHANGE_LOCAL_DTTM,REFERRAL_HIST.CHANGE_DATETIME) ELSE NULL END ) LastTriage,
+                                  MAX( CASE WHEN REFERRAL_HIST.CHANGE_TYPE_C = 123 THEN REFERRAL_HIST.CHANGE_DATETIME ELSE NULL END ) LastTriageUTC,
+                                  MAX( CASE WHEN REFERRAL_HIST.NEW_RFL_STATUS_C = 6 THEN COALESCE(REFERRAL_HIST.CHANGE_LOCAL_DTTM,REFERRAL_HIST.CHANGE_DATETIME) ELSE NULL END ) LastClose
+                         FROM     REFERRAL_HIST
+                         WHERE    REFERRAL_HIST.REFERRAL_ID > {{LowerBound}}
+                                  AND REFERRAL_HIST.REFERRAL_ID <= {{UpperBound}}
+                         GROUP BY REFERRAL_HIST.REFERRAL_ID ) TurnAroundTimes ON REFERRAL.REFERRAL_ID = TurnAroundTimes.REFERRAL_ID
+       LEFT OUTER JOIN ( SELECT   REFERRAL_REASONS.REFERRAL_ID,
+                                  MAX( CASE WHEN REFERRAL_REASONS.LINE = 1 THEN REFERRAL_REASONS.REFERRAL_REASON_C ELSE NULL END ) FirstReason,
+                                  MAX( CASE WHEN REFERRAL_REASONS.LINE = 2 THEN REFERRAL_REASONS.REFERRAL_REASON_C ELSE NULL END ) SecondReason,
+                                  MAX( CASE WHEN REFERRAL_REASONS.LINE = 3 THEN REFERRAL_REASONS.REFERRAL_REASON_C ELSE NULL END ) ThirdReason
+                         FROM     REFERRAL_REASONS
+                         WHERE    REFERRAL_REASONS.LINE IN (1,2,3)
+                                  AND REFERRAL_REASONS.REFERRAL_ID > {{LowerBound}}
+                                  AND REFERRAL_REASONS.REFERRAL_ID <= {{UpperBound}}
+                         GROUP BY REFERRAL_REASONS.REFERRAL_ID ) ReferralReasons ON REFERRAL.REFERRAL_ID = ReferralReasons.REFERRAL_ID
+       LEFT OUTER JOIN ( SELECT   PAS_TRIAGE_HX.REFERRAL_ID,
+                                  MAX( CASE WHEN PAS_TRIAGE_HX.PAS_TRIAGE_HX_DEC_C = 3 THEN 1 ELSE 0 END ) Redirected
+                         FROM     PAS_TRIAGE_HX
+                         WHERE    PAS_TRIAGE_HX.REFERRAL_ID > {{LowerBound}}
+                                  AND PAS_TRIAGE_HX.REFERRAL_ID <= {{UpperBound}}
+                         GROUP BY PAS_TRIAGE_HX.REFERRAL_ID ) TriageInfo ON REFERRAL.REFERRAL_ID = TriageInfo.REFERRAL_ID
+       LEFT OUTER JOIN ( SELECT   RFL_HX_LINKED_COMM.REFERRAL_ID,
+                                  MIN( CAL_COMM_TRACKING.COMM_INSTANT_DTTM ) ReferralCallTime
+                         FROM     RFL_HX_LINKED_COMM
+                                  INNER JOIN CAL_COMM_TRACKING ON RFL_HX_LINKED_COMM.HX_COMM_ID = CAL_COMM_TRACKING.COMM_ID
+                         WHERE    CAL_COMM_TRACKING.COMM_TYPE_C = 4
+                                  AND RFL_HX_LINKED_COMM.REFERRAL_ID > {{LowerBound}}
+                                  AND RFL_HX_LINKED_COMM.REFERRAL_ID <= {{UpperBound}}
+                         GROUP BY RFL_HX_LINKED_COMM.REFERRAL_ID ) ReferralPhoneCall ON REFERRAL.REFERRAL_ID = ReferralPhoneCall.REFERRAL_ID
+       LEFT OUTER JOIN ZC_RFL_STATUS ON REFERRAL.RFL_STATUS_C = ZC_RFL_STATUS.RFL_STATUS_C
+       LEFT OUTER JOIN ZC_SCHED_STATUS ON REFERRAL.SCHED_STATUS_C = ZC_SCHED_STATUS.SCHED_STATUS_C
+       LEFT OUTER JOIN ZC_RFL_TYPE ON REFERRAL.RFL_TYPE_C = ZC_RFL_TYPE.RFL_TYPE_C
+       LEFT OUTER JOIN ZC_RSN_FOR_RFL FirstReasonCategory ON ReferralReasons.FirstReason = FirstReasonCategory.RSN_FOR_RFL_C
+       LEFT OUTER JOIN ZC_RSN_FOR_RFL SecondReasonCategory ON ReferralReasons.SecondReason = SecondReasonCategory.RSN_FOR_RFL_C
+       LEFT OUTER JOIN ZC_RSN_FOR_RFL ThirdReasonCategory ON ReferralReasons.ThirdReason = ThirdReasonCategory.RSN_FOR_RFL_C
+       LEFT OUTER JOIN ZC_RFL_CLASS ON REFERRAL.RFL_CLASS_C = ZC_RFL_CLASS.RFL_CLASS_C
+       LEFT OUTER JOIN ZC_RFL_PRIORITY ON REFERRAL.PRIORITY_C = ZC_RFL_PRIORITY.PRIORITY_C
+       LEFT OUTER JOIN ZC_RFL_AUTH_RSN ON REFERRAL.AUTH_RSN_C = ZC_RFL_AUTH_RSN.AUTH_RSN_C
+       LEFT OUTER JOIN ZC_RFL_DENY_RSN ON REFERRAL.DENY_RSN_C = ZC_RFL_DENY_RSN.DENY_RSN_C
+       LEFT OUTER JOIN ZC_RFL_CLOSE_RSN ON REFERRAL.CLOSE_RSN_C = ZC_RFL_CLOSE_RSN.RFL_CLOSE_RSN_C
+       LEFT OUTER JOIN ZC_RFL_CANCEL_RSN ON REFERRAL_3.CANCEL_RSN_C = ZC_RFL_CANCEL_RSN.RFL_CANCEL_RSN_C
+       LEFT OUTER JOIN ZC_RFL_PEND_RSN ON REFERRAL.PEND_RSN_C = ZC_RFL_PEND_RSN.PEND_RSN_C
+       LEFT OUTER JOIN ZC_TRIAGE_DECISION ON REFERRAL_2.TRIAGE_DECISION_C = ZC_TRIAGE_DECISION.TRIAGE_DECISION_C
+       LEFT OUTER JOIN ZC_REFERRAL_TRIAGE_STATUS ON REFERRAL_6.RFL_TRIAGE_STATUS_C = ZC_REFERRAL_TRIAGE_STATUS.REFERRAL_TRIAGE_STATUS_C
+       LEFT OUTER JOIN ZC_RFL_TRIAGE_STATUS_RSN ON REFERRAL_6.RFL_TRIAGE_STATUS_REASON_C = ZC_RFL_TRIAGE_STATUS_RSN.RFL_TRIAGE_STATUS_RSN_C
+       LEFT OUTER JOIN ZC_REJECT_REASON ON REFERRAL_2.REJECT_REASON_C = ZC_REJECT_REASON.REJECT_REASON_C
+       LEFT OUTER JOIN ZC_REFD_TO_SPEC ON REFERRAL.REFD_TO_SPEC_C = ZC_REFD_TO_SPEC.REFD_TO_SPEC_C
+       LEFT OUTER JOIN ZC_RFL_PROV_SPEC ON REFERRAL.PROV_SPEC_C = ZC_RFL_PROV_SPEC.PROV_SPEC_C
+       LEFT OUTER JOIN ZC_ENTRY_SOURCE ON REFERRAL.ENTRY_SOURCE_C = ZC_ENTRY_SOURCE.ENTRY_SOURCE_C
+       LEFT OUTER JOIN ZC_RFL_ENTRY_SOURCE_TYPE ON REFERRAL_5.RFL_ENTRY_SOURCE_TYPE_C = ZC_RFL_ENTRY_SOURCE_TYPE.RFL_ENTRY_SOURCE_TYPE_C
+       LEFT OUTER JOIN ZC_CANCER_RFL_TYPE ON REFERRAL_2.CANCER_RFL_TYPE_C = ZC_CANCER_RFL_TYPE.CANCER_RFL_TYPE_C
+       LEFT OUTER JOIN ZC_RFL_LEAKED_RSN ON REFERRAL_4.RFL_LEAKED_RSN_C = ZC_RFL_LEAKED_RSN.RFL_LEAKED_RSN_C
+       LEFT OUTER JOIN ZC_ADJ_NET_STATUS ON REFERRAL_4.RFL_NET_LVL_C = ZC_ADJ_NET_STATUS.ADJ_NET_STATUS_C
+       LEFT OUTER JOIN ZC_STAND_DEP_SPEC ON REFERRAL_4.REFERRED_TO_STAND_SPEC_C = ZC_STAND_DEP_SPEC.STAND_DEP_SPEC_C
+       LEFT OUTER JOIN ZC_SOURCE_TYPE ON REFERRAL_2.RFL_SOURCE_TYPE_C = ZC_SOURCE_TYPE.SOURCE_TYPE_C
+       LEFT OUTER JOIN ZC_SOURCE_MEDIUM ON REFERRAL_2.SOURCE_MEDIUM_C = ZC_SOURCE_MEDIUM.SOURCE_MEDIUM_C
+       LEFT OUTER JOIN ZC_ELECT_ADMSN_TYPE ON REFERRAL_2.ELECTIVE_ADM_TYP_C = ZC_ELECT_ADMSN_TYPE.ELECT_ADMSN_TYPE_C
+       LEFT OUTER JOIN ZC_PAT_ADMIN_CAT ON REFERRAL_2.PAT_ADMIN_CAT_C = ZC_PAT_ADMIN_CAT.PAT_ADMIN_CAT_C
+       LEFT OUTER JOIN {{PackageTable eReferralsInfo}} AS eReferralsInfo ON REFERRAL_2.REFERRAL_ID = eReferralsInfo.REFERRAL_ID
+       OUTER APPLY ( SELECT CASE
+                              WHEN MAX( t.REFERRAL_CREATION ) IS NULL
+                                   OR MAX( t.APPT_CREATION ) IS NULL THEN NULL
+                              WHEN MAX( t.REFERRAL_CREATION ) < MAX( t.APPT_CREATION ) THEN CASE
+                                                                                              WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.REFERRAL_CREATION AND t.APPT_CREATION THEN 1 ELSE NULL END ) > 0 THEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.REFERRAL_CREATION AND t.APPT_CREATION THEN 1 ELSE NULL END ) - 1
+                                                                                              ELSE 0
+                                                                                            END
+                              WHEN MAX( t.REFERRAL_CREATION ) > MAX( t.APPT_CREATION ) THEN CASE
+                                                                                              WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.APPT_CREATION AND t.REFERRAL_CREATION THEN 1 ELSE NULL END ) > 0 THEN ( COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.APPT_CREATION AND t.REFERRAL_CREATION THEN 1 ELSE NULL END ) - 1 ) * -1
+                                                                                              ELSE 0
+                                                                                            END
+                              ELSE 0
+                            END CREATIONTOSCHEDDATE,
+                            CASE
+                              WHEN MAX( t.REFERRAL_CREATION ) IS NULL
+                                   OR MAX( t.FIRST_AUTH ) IS NULL THEN NULL
+                              WHEN MAX( t.REFERRAL_CREATION ) < MAX( t.FIRST_AUTH ) THEN CASE
+                                                                                           WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.REFERRAL_CREATION AND t.FIRST_AUTH THEN 1 ELSE NULL END ) > 0 THEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.REFERRAL_CREATION AND t.FIRST_AUTH THEN 1 ELSE NULL END ) - 1
+                                                                                           ELSE 0
+                                                                                         END
+                              WHEN MAX( t.REFERRAL_CREATION ) > MAX( t.FIRST_AUTH ) THEN CASE
+                                                                                           WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_AUTH AND t.REFERRAL_CREATION THEN 1 ELSE NULL END ) > 0 THEN ( COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_AUTH AND t.REFERRAL_CREATION THEN 1 ELSE NULL END ) - 1 ) * -1
+                                                                                           ELSE 0
+                                                                                         END
+                              ELSE 0
+                            END CREATIONTOFIRSTAUTH,
+                            CASE
+                              WHEN MAX( t.REFERRAL_CREATION ) IS NULL
+                                   OR MAX( t.FIRST_APPT ) IS NULL THEN NULL
+                              WHEN MAX( t.REFERRAL_CREATION ) < MAX( t.FIRST_APPT ) THEN CASE
+                                                                                           WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.REFERRAL_CREATION AND t.FIRST_APPT THEN 1 ELSE NULL END ) > 0 THEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.REFERRAL_CREATION AND t.FIRST_APPT THEN 1 ELSE NULL END ) - 1
+                                                                                           ELSE 0
+                                                                                         END
+                              WHEN MAX( t.REFERRAL_CREATION ) > MAX( t.FIRST_APPT ) THEN CASE
+                                                                                           WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_APPT AND t.REFERRAL_CREATION THEN 1 ELSE NULL END ) > 0 THEN ( COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_APPT AND t.REFERRAL_CREATION THEN 1 ELSE NULL END ) - 1 ) * -1
+                                                                                           ELSE 0
+                                                                                         END
+                              ELSE 0
+                            END CREATIONTOFIRSTAPPT,
+                            CASE
+                              WHEN MAX( t.REFERRAL_CREATION ) IS NULL
+                                   OR MAX( t.LAST_TRIAGE ) IS NULL THEN NULL
+                              WHEN MAX( t.REFERRAL_CREATION ) < MAX( t.LAST_TRIAGE ) THEN CASE
+                                                                                            WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.REFERRAL_CREATION AND t.LAST_TRIAGE THEN 1 ELSE NULL END ) > 0 THEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.REFERRAL_CREATION AND t.LAST_TRIAGE THEN 1 ELSE NULL END ) - 1
+                                                                                            ELSE 0
+                                                                                          END
+                              WHEN MAX( t.REFERRAL_CREATION ) > MAX( t.LAST_TRIAGE ) THEN CASE
+                                                                                            WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.LAST_TRIAGE AND t.REFERRAL_CREATION THEN 1 ELSE NULL END ) > 0 THEN ( COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.LAST_TRIAGE AND t.REFERRAL_CREATION THEN 1 ELSE NULL END ) - 1 ) * -1
+                                                                                            ELSE 0
+                                                                                          END
+                              ELSE 0
+                            END CREATIONTOLASTTRIAGE,
+                            CASE
+                              WHEN MAX( t.APPT_CREATION ) IS NULL
+                                   OR MAX( t.FIRST_AUTH ) IS NULL THEN NULL
+                              WHEN MAX( t.APPT_CREATION ) < MAX( t.FIRST_AUTH ) THEN CASE
+                                                                                       WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.APPT_CREATION AND t.FIRST_AUTH THEN 1 ELSE NULL END ) > 0 THEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.APPT_CREATION AND t.FIRST_AUTH THEN 1 ELSE NULL END ) - 1
+                                                                                       ELSE 0
+                                                                                     END
+                              WHEN MAX( t.APPT_CREATION ) > MAX( t.FIRST_AUTH ) THEN CASE
+                                                                                       WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_AUTH AND t.APPT_CREATION THEN 1 ELSE NULL END ) > 0 THEN ( COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_AUTH AND t.APPT_CREATION THEN 1 ELSE NULL END ) - 1 ) * -1
+                                                                                       ELSE 0
+                                                                                     END
+                              ELSE 0
+                            END SCHEDDATETOFIRSTAUTH,
+                            CASE
+                              WHEN MAX( t.APPT_CREATION ) IS NULL
+                                   OR MAX( t.FIRST_APPT ) IS NULL THEN NULL
+                              WHEN MAX( t.APPT_CREATION ) < MAX( t.FIRST_APPT ) THEN CASE
+                                                                                       WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.APPT_CREATION AND t.FIRST_APPT THEN 1 ELSE NULL END ) > 0 THEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.APPT_CREATION AND t.FIRST_APPT THEN 1 ELSE NULL END ) - 1
+                                                                                       ELSE 0
+                                                                                     END
+                              WHEN MAX( t.APPT_CREATION ) > MAX( t.FIRST_APPT ) THEN CASE
+                                                                                       WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_APPT AND t.APPT_CREATION THEN 1 ELSE NULL END ) > 0 THEN ( COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_APPT AND t.APPT_CREATION THEN 1 ELSE NULL END ) - 1 ) * -1
+                                                                                       ELSE 0
+                                                                                     END
+                              ELSE 0
+                            END SCHEDDATETOFIRSTAPPT,
+                            CASE
+                              WHEN MAX( t.FIRST_AUTH ) IS NULL
+                                   OR MAX( t.APPT_CREATION ) IS NULL THEN NULL
+                              WHEN MAX( t.FIRST_AUTH ) < MAX( t.APPT_CREATION ) THEN CASE
+                                                                                       WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_AUTH AND t.APPT_CREATION THEN 1 ELSE NULL END ) > 0 THEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_AUTH AND t.APPT_CREATION THEN 1 ELSE NULL END ) - 1
+                                                                                       ELSE 0
+                                                                                     END
+                              WHEN MAX( t.FIRST_AUTH ) > MAX( t.APPT_CREATION ) THEN CASE
+                                                                                       WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.APPT_CREATION AND t.FIRST_AUTH THEN 1 ELSE NULL END ) > 0 THEN ( COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.APPT_CREATION AND t.FIRST_AUTH THEN 1 ELSE NULL END ) - 1 ) * -1
+                                                                                       ELSE 0
+                                                                                     END
+                              ELSE 0
+                            END FIRSTAUTHTOSCHEDDATE,
+                            CASE
+                              WHEN MAX( t.FIRST_AUTH ) IS NULL
+                                   OR MAX( t.FIRST_APPT ) IS NULL THEN NULL
+                              WHEN MAX( t.FIRST_AUTH ) < MAX( t.FIRST_APPT ) THEN CASE
+                                                                                    WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_AUTH AND t.FIRST_APPT THEN 1 ELSE NULL END ) > 0 THEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_AUTH AND t.FIRST_APPT THEN 1 ELSE NULL END ) - 1
+                                                                                    ELSE 0
+                                                                                  END
+                              WHEN MAX( t.FIRST_AUTH ) > MAX( t.FIRST_APPT ) THEN CASE
+                                                                                    WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_APPT AND t.FIRST_AUTH THEN 1 ELSE NULL END ) > 0 THEN ( COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_APPT AND t.FIRST_AUTH THEN 1 ELSE NULL END ) - 1 ) * -1
+                                                                                    ELSE 0
+                                                                                  END
+                              ELSE 0
+                            END FIRSTAUTHTOFIRSTAPPT,
+                            CASE
+                              WHEN MAX( t.REFERRAL_START ) IS NULL
+                                   OR MAX( t.FIRST_APPT ) IS NULL THEN NULL
+                              WHEN MAX( t.REFERRAL_START ) < MAX( t.FIRST_APPT ) THEN CASE
+                                                                                        WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.REFERRAL_START AND t.FIRST_APPT THEN 1 ELSE NULL END ) > 0 THEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.REFERRAL_START AND t.FIRST_APPT THEN 1 ELSE NULL END ) - 1
+                                                                                        ELSE 0
+                                                                                      END
+                              WHEN MAX( t.REFERRAL_START ) > MAX( t.FIRST_APPT ) THEN CASE
+                                                                                        WHEN COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_APPT AND t.REFERRAL_START THEN 1 ELSE NULL END ) > 0 THEN ( COUNT( CASE WHEN dd.CALENDAR_DT BETWEEN t.FIRST_APPT AND t.REFERRAL_START THEN 1 ELSE NULL END ) - 1 ) * -1
+                                                                                        ELSE 0
+                                                                                      END
+                              ELSE 0
+                            END STARTDATETOFIRSTAPPT
+                     FROM   DATE_DIMENSION dd
+                            CROSS APPLY ( SELECT CAST( COALESCE( TurnAroundTimes.Creation,REFERRAL.ENTRY_DATE ) AS DATE ) REFERRAL_CREATION,
+                                                 CAST( COALESCE( firstPatEncEsAudAct.ES_AUDIT_TIME,firstPatEnc.ENTRY_TIME ) AS DATE ) APPT_CREATION,
+                                                 CAST( TurnAroundTimes.FirstAuth AS DATE ) FIRST_AUTH,
+                                                 CAST( COALESCE( firstPatEnc.APPT_TIME,firstPatEncHsp.HOSP_ADMSN_TIME,firstPatEncHsp.EXP_ADMISSION_TIME,firstPatEnc.CONTACT_DATE ) AS DATE ) FIRST_APPT,
+                                                 CAST( TurnAroundTimes.LastTriage AS DATE ) LAST_TRIAGE,
+                                                 CAST( REFERRAL.START_DATE AS DATE ) REFERRAL_START
+                                          FROM   V_CID_TRANSLATION_YN ) t
+                     WHERE  dd.WEEKEND_YN = 'N'
+                            AND dd.HOLIDAY_YN = 'N'
+                            AND dd.CALENDAR_DT >= CASE
+                                                    WHEN t.REFERRAL_CREATION < COALESCE( t.REFERRAL_START,'99991231' )
+                                                         AND t.REFERRAL_CREATION < COALESCE( t.APPT_CREATION,'99991231' )
+                                                         AND t.REFERRAL_CREATION < COALESCE( t.FIRST_APPT,'99991231' ) THEN t.REFERRAL_CREATION
+                                                    WHEN t.REFERRAL_START < COALESCE( t.APPT_CREATION,'99991231' )
+                                                         AND t.REFERRAL_START < COALESCE( t.FIRST_APPT,'99991231' ) THEN t.REFERRAL_START
+                                                    WHEN t.APPT_CREATION < COALESCE( t.FIRST_APPT,'99991231' ) THEN t.APPT_CREATION
+                                                    ELSE t.FIRST_APPT
+                                                  END
+                            AND dd.CALENDAR_DT <= CASE
+                                                    WHEN t.FIRST_AUTH > COALESCE( t.REFERRAL_START,'18500101' )
+                                                         AND t.FIRST_AUTH > COALESCE( t.FIRST_APPT,'18500101' )
+                                                         AND t.FIRST_AUTH > COALESCE( t.APPT_CREATION,'18500101' )
+                                                         AND t.FIRST_AUTH > COALESCE( t.LAST_TRIAGE,'18500101' )
+                                                         AND t.FIRST_AUTH > COALESCE( t.REFERRAL_CREATION,'18500101' ) THEN t.FIRST_AUTH
+                                                    WHEN t.REFERRAL_START > COALESCE( t.FIRST_APPT,'18500101' )
+                                                         AND t.REFERRAL_START > COALESCE( t.APPT_CREATION,'18500101' )
+                                                         AND t.REFERRAL_START > COALESCE( t.LAST_TRIAGE,'18500101' )
+                                                         AND t.REFERRAL_START > COALESCE( t.REFERRAL_CREATION,'18500101' ) THEN t.REFERRAL_START
+                                                    WHEN t.FIRST_APPT > COALESCE( t.APPT_CREATION,'18500101' )
+                                                         AND t.FIRST_APPT > COALESCE( t.LAST_TRIAGE,'18500101' )
+                                                         AND t.FIRST_APPT > COALESCE( t.REFERRAL_CREATION,'18500101' ) THEN t.FIRST_APPT
+                                                    WHEN t.APPT_CREATION > COALESCE( t.LAST_TRIAGE,'18500101' )
+                                                         AND t.APPT_CREATION > COALESCE( t.REFERRAL_CREATION,'18500101' ) THEN t.APPT_CREATION
+                                                    WHEN t.LAST_TRIAGE > COALESCE( t.REFERRAL_CREATION,'18500101' ) THEN t.LAST_TRIAGE
+                                                    ELSE t.REFERRAL_CREATION
+                                                  END ) BusinessDaysDiff
+       LEFT OUTER JOIN PATIENT PAT_X ON REFERRAL.PAT_ID = PAT_X.PAT_ID
+WHERE  NULLIF( REFERRAL_3.AUTH_CERT_YN,'N' ) IS NULL
+       AND NULLIF( REFERRAL_4.INT_RFL_TYPE_C,4 ) IS NULL
+       AND REFERRAL.RECORD_STATUS_C IS NULL
+       AND REFERRAL.REFERRAL_ID > {{LowerBound}}
+       AND REFERRAL.REFERRAL_ID <= {{UpperBound}}
