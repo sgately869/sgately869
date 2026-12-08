@@ -1,0 +1,69 @@
+-- Database: Cogito Classic
+-- Query Type: Standard Query
+-- Optimizations applied: Simplify Expressions, Filter to Where Exists, Use Primary Keys in Clauses, Remove Dimension Tables, Remove Self Joins, Query Consolidation
+SET TRANSACTION ISOLATION LEVEL SNAPSHOT
+
+
+SELECT DISTINCT mainResultSet.slice0 ,
+     mainResultSet.slice1 ,
+     mainResultSet.count2 AS count2 ,
+     mainResultSet.count3 AS count3
+FROM  ( 
+    SELECT slice0 ,
+         slice1 ,
+         COUNT_BIG  (  ReferralKey  )  AS count2 ,
+         COUNT_BIG  (  ReferralKey  )  AS count3
+    FROM  ( 
+        SELECT subq0.ReferralKey AS ReferralKey,
+             subq0.slice0 AS slice0 ,
+             subq0.slice1 AS slice1 ,
+            NULL AS count2,
+            NULL AS count3
+        FROM  ( 
+            SELECT RootTable0.ReferralKey AS ReferralKey,
+                 NULL AS slice0MaxValue ,
+                 NULL AS slice1MaxValue ,
+                 NULL AS count2 ,
+                 NULL AS count3 ,
+                 CASE
+                    WHEN  (  RootTable0.ReferredToDepartmentSpecialty = 'Physiotherapy'  )  THEN 0
+                    ELSE 1 END AS slice1 ,
+                 ( 
+                    CASE
+                        WHEN  (   (  RootTable0.ReferredToDepartmentKey = '23427'  )   )  THEN CASE
+                            WHEN  (  RootTable0.ReferredToDepartmentKey = '23427'  )  THEN 0
+                            ELSE 1 END
+                        ELSE 1 END
+                 )  AS slice0
+            FROM dbo.ReferralFact AS RootTable0
+            WHERE  ( 
+                 ( 
+                     (  RootTable0.CreationDateKey < '20261209' AND NOT  (  RootTable0.CreationDateKey < 0  )   )  AND  (  RootTable0.CreationDateKey >= '20260609' OR RootTable0.CreationDateKey < 0  ) 
+                 )  AND  ( 
+                    RootTable0.COUNT = 1 AND RootTable0.PatientDurableKey IN  ( 
+                        SELECT DurableKey
+                        FROM PatientDim
+                        WHERE IsValid = 1 AND IsCurrent = 1 AND IsHistoricalPatient = 0
+                     ) 
+                 )  AND EXISTS  ( 
+                    SELECT 1
+                    FROM dbo.DepartmentBridge AS FilterTable1
+                    INNER JOIN dbo.DepartmentDim AS FilterTable2
+                    ON  (   (  FilterTable1.DepartmentKey = FilterTable2.DepartmentKey  )   ) 
+                    WHERE  ( 
+                          (  FilterTable2.ServiceAreaEpicId = '40'  )  AND  (  RootTable0.ServiceAreaComboKey = FilterTable1.DepartmentComboKey  ) 
+                     ) 
+                 ) 
+             ) 
+         )  subq0
+        WHERE  ( 
+             ( 
+                 (   (  subq0.slice0 <> '1'  )  OR  (  subq0.slice0MaxValue IS NULL  )   )  AND  (   (  subq0.slice1 <> '1'  )  OR  (  subq0.slice1MaxValue IS NULL  )   ) 
+             ) 
+         ) 
+     )  subq
+    WHERE subq.ReferralKey > 0
+    GROUP BY slice0 ,
+     slice1
+ )  mainResultSet
+OPTION  (  RECOMPILE, USE HINT  (  'FORCE_DEFAULT_CARDINALITY_ESTIMATION', 'DISABLE_OPTIMIZER_ROWGOAL'  ) , NO_PERFORMANCE_SPOOL  ) 
