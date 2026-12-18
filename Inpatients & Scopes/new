@@ -1,0 +1,810 @@
+ 
+
+********************************************************************************
+TITLE: CH1 Data Submission
+PURPOSE:
+    Extract waiting list entries for the CH1 Inpatient Waiting Time Dataset 
+ 
+    This is one line per waiting list entry. Includes elective waiting lists.
+ 
+
+REVISION HISTORY:
+    9/9/23 - Brian Marohn - Created
+        27/11/23 - v1 -  Add filters, fix missing data
+        30/11/23 - v2 - updates based on user feedback, usage
+        05/12/23 - v3 -  additional user feedback updates
+    14/02/24 - v4 -  change date format from xx-xx-xx to xx/xx/xx 
+                    and add wait list add date check
+        15/03/24 -  - updates per user feedback
+    09/04/24 - v6  - more updates per user feedback
+    23/04/24 - v7  - update specialty mapping and add service mapping
+    13/05/24 - v8 - - update resets logic 
+    16/05/24 - v9 - - update to make static for past runs, SQL based age at wait list column
+        03/06/24 - v10  - Add Belfast BTMPAC category
+        10/06/24 - v11  - Add additional hospital name lookups 
+        27/06/24 - V12  - Add department filter
+    02/07/24 - v13 -  Add lead consultant lookups from SLG 79535745 Epic post 4
+    03/07/24 - v14 - Add non-community dentistry back in per Belfast feedback
+    11/07/24 - v15 - - Update to wait days as overcounted by 1
+    09/08/24 - v16 -  Updated logic created by Sarah Wilton to remove duplicates
+    15/08/24 - v17 -  Added logic for BTMPAC similar to what is in CH3
+    19/08/24 - v18 -  Updated the reset logic for Surgical Waits 
+    22/08/24 - v19 -Added logic for future order date/priority and other minor logic adds
+    27/03/25 - V20 -  Add "exclude WL Priority" parameter to give option to exclude certain priority values (ie. planned, surveillance, etc..)- 
+    --16/04/25 - v.20.1 LLM exclude Dialysis [DIA23] Procedure Codes (commented out, waiting on final decision from NT)
+    20/05/25 - v21 - add column to identify endoscopy orders
+    25/06/25 SSW - Updated clock reset logic to not include reset if it was before current date on list
+    01/07/2025 v22 - Update timebands requested by IAD per Sherlock #8911648 Post #162; update template description
+    25/07/2025 -v23 - add in Surgical Procedure Free Text [EPT 24132] associated with WL encounter per SPPG request - not all procedures showing full procedure ordered.
+    13/10/2025- v24  add in the provider type of the consultant (SER 1040) 
+********************************************************************************
+*/
+
+
+ 
+declare @runDate date = coalesce({{C_RUN_DATE}}, GetDate());  --GetDate(); 
+--declare @btmpacYN varchar(5) = {{C_INCLUDE_ONLY_BTMPAC_OR_EXCLUDE_BTMPAC}};
+ 
+drop table if exists #specMap;
+drop table if exists #svcMap;
+drop table if exists #details;
+drop table if exists #csnList;
+drop table if exists #suspensionsByCsn; 
+drop table if exists #suspensionsByCsnDistinct;
+drop table if exists #resets;         --v8 add resets temp tables
+drop table if exists #maxreset;
+drop table if exists #details2;
+drop table if exists #endowal;
+drop table if exists #endopri;      --v19
+drop table if exists #btmpac;       --v19
+ 
+create table #suspensionsByCsn (
+    pat_enc_csn_id          numeric(18,0)
+    , calendarDt            date
+    , currentlySuspended    int
+);
+ 
+create table #suspensionsByCsnDistinct (
+    pat_enc_csn_id          numeric(18,0)
+    , calendarDt            date
+    , currentlySuspended    int
+);
+ 
+select distinct
+waiting_list_info.waiting_list_id
+,waiting_list_info.PAT_ID
+--,waiting_list_info.rep_prc_id
+--,clarity_prc.prc_name
+/*,order_proc.order_proc_id  "Order Proc_Id" */
+/*,order_proc.PAT_ENC_CSN_ID */
+--,WAITING_LIST_INFO.ORDER_PROC_ID as "Order Proc Id"/*"WL Order Proc ID" */
+--,CLARITY_EAP.ORDER_DISPLAY_NAME as "Ordered Procedure"/*"WL Order Display Name" */
+--,codedeap.PROC_NAME as "WL Coded Procedure" /*WAL 503 */
+--,GROUPER_COMPILED_REC_LIST.BASE_GROUPER_ID
+--,GROUPER_ITEMS.GROUPER_NAME
+,SUBGRPGI.GROUPER_ID AS [SUBGROUP NAME ID]
+,SUBGRPGI.GROUPER_NAME AS [SUBGROUP NAME]
+,case when SUBGRPGI.GROUPER_ID = '116777' then 2    -- this gives the procedure a ranking based on which should be primary
+    when SUBGRPGI.GROUPER_ID = '116765' then 1   --colonsoscopy
+    when SUBGRPGI.GROUPER_ID = '116775' then 1              --flexi
+    when SUBGRPGI.GROUPER_ID = '116781' then 1    --Ileoscopy 
+    --when Pouchoscopy then 1 
+    when SUBGRPGI.GROUPER_ID = '116771' then 2  --duo
+    else 3 
+    end grouper_priority
+ 
+,OP.ORDERING_DATE
+,op.FUT_EXPECT_COMP_DT      --v19
+,op.ORDER_PRIORITY_C        --v19
+ 
+into #endoWal
+from
+waiting_list_info
+inner join patient on waiting_list_info.pat_id = patient.pat_id
+inner join valid_patient on patient.pat_id = valid_patient.pat_id 
+inner join clarity_eap on waiting_list_info.order_proc_id = clarity_eap.proc_id
+INNER JOIN GROUPER_COMPILED_REC_LIST GCRL ON clarity_eap.proc_id = GCRL.GROUPER_RECORDS_VARCHAR_ID
+INNER JOIN GROUPER_ITEMS SUBGRPGI ON GCRL.BASE_GROUPER_ID = SUBGRPGI.GROUPER_ID and SUBGRPGI.GROUPER_ID in ('116777','116765','116775','116781','116771') --these are our endo procedure groupers
+left join WAITING_LIST_REP_PROC walEap on walEap.WAITING_LIST_ID = waiting_list_info.WAITING_LIST_ID
+ and walEap.LINE = 1
+left join CLARITY_EAP codedeap on codedeap.PROC_ID = walEap.REP_PROC_ID
+LEFT OUTER join clarity_prc on waiting_list_info.rep_prc_id = clarity_prc.prc_id
+left join PAT_ENC_4 pe4 on pe4.WAITING_LIST_ID = WAITING_LIST_INFO.WAITING_LIST_ID
+LEFT OUTER JOIN PAT_ENC_WT_LST_ORD EWLO ON EWLO.PAT_ENC_CSN_ID = pe4.PAT_ENC_CSN_ID and EWLO.LINE = 1 
+LEFT OUTER JOIN ORDER_PROC OP ON OP.ORDER_PROC_ID = EWLO.ORDER_PROC_ID
+ 
+where
+(valid_patient.is_valid_pat_yn = 'Y' 
+or patient.pat_name not like 'ZZ%')
+and waiting_list_info.rep_prc_id <> '441170104101'
+AND waiting_list_info.added_dt <= @runDate 
+AND convert(date,coalesce(waiting_list_info.CANCEL_EFF_DT, waiting_list_info.COMPLETED_DT, '12/31/2099'),103)>@runDate /*SHOULD BE >=? */
+
+
+
+ 
+select distinct waiting_list_id
+    , ROW_NUMBER() over(partition by endowal.pat_id,endoWal.ORDERING_DATE,endowal.fut_expect_comp_dt,endowal.order_priority_c 
+        order by endoWal.grouper_priority) rn       --v19
+    
+into #endoPri
+from #endoWal endowal
+-- creates a table to identify primary prodecures for endos ordered on the same day
+
+ 
+select
+    wli.WAITING_LIST_ID                                 [ID]             --v3 rename to ID so we can use standard PAFs
+    , ddToday.YEAR_MONTH                                        [Year Month]
+    , ''                                            [Board Name]
+    , trust.POS_NAME                                    [Trust]
+        , case when coalesce(loc.LOC_NAME, lqlHosp.hospital, trust.POS_NAME) = 'Ulster Hospital' then 'SE Ulster Hospital'   --v2 - we could just add SE to the lqlHosp but there's no guarantee they won't add it as that's just a free text field. So just adding each case as they show seems safer especially once other regions go live that aren't SE. 
+               when coalesce(loc.LOC_NAME, lqlHosp.hospital, trust.POS_NAME) = 'Downe Hospital' then 'SE Downe Hospital'
+               when coalesce(loc.LOC_NAME, lqlHosp.hospital, trust.POS_NAME) = 'Lagan Valley Hospital' then 'SE Lagan Valley Hospital'
+             else coalesce(loc.LOC_NAME, lqlHosp.hospital, locPrimary.LOC_NAME, locFirst.LOC_NAME, trust.POS_NAME) end                  [Hospital Name]     --v11 add locPrimary and locFirst
+    , dep.DEPARTMENT_NAME                                               [Department]     --v2
+        , case when dep.DEPARTMENT_ID in (10010256) then 'Yes' else 'No' end                    [DPC]            --v2
+    , ept.SSN                                       [NHS Number]
+    , ept.ZIP                                       [Postcode]
+    , floor(round(DATEDIFF(hour,ept.BIRTH_DATE, cast(@runDate as date))/8766.0, 2))         [Age]   -- was DateDiff(year,ept.BIRTH_DATE,GetDate()) 
+    , floor(round(DATEDIFF(hour,ept.BIRTH_DATE, cast(wli.ADDED_DT as date))/8766.0, 2))     [Age at wait list scheduled]   --v9  -- was DateDiff(year,ept.BIRTH_DATE,GetDate()) 
+    , zcSex.NAME                                        [Sex]
+    , zcWSts.NAME                                       [Status]
+    , coalesce(serConWl.PROV_NAME, serCon.PROV_NAME, serLql.PROV_NAME, serSurg.PROV_NAME)   [Consultant Name]  --v13
+    , coalesce(serConWl.PROV_type, serCon.PROV_type, serLql.PROV_type, serSurg.PROV_type)   [Consultant Type] -- v23 
+    , zcAdmCat.NAME                                     [Category Patient Description]
+    , format(wli.ADDED_DT, 'dd/MM/yyyy')                                            [Date on Wait List]         --v3 changed from expected admission to date added per feedback --v4 change from - to /
+    , zcElAdmType.ABBR                                  [Expected Method of Admission]
+    , zcElAdmType.NAME                                  [Expected Method of Admission Desc]
+    , case when zcIM.NAME = 'Inpatient' then 'N'                                        --v6 add case
+            when zcIM.NAME = 'Day Admit' then 'D' 
+            else '' end                                 [Intended Management]
+    , zcIM.NAME                                         [Intended Management Description]
+    , coalesce(eapOrder.PROC_NAME, eap.PROC_NAME, orProc.PROC_NAME)             [IntendedPrim.ProcDesc]                     --V1.1 11/21/23 added orproc
+    , coalesce(eapOrder.PROC_CODE, eap.PROC_CODE, eapOrProc.PROC_CODE, orProc.PRIMARY_EXT_ID)   [IntendedPrimaryProcedureCode]              --V1.1 11/21/23 added orproc
+    ,PAT_SURG_DATA.CS_SURG_PROC_FRTXT as                [IntendedPrim.ProcDescFreeText]  --v23-  EPT 24132 The procedure name as exactly ordered by the surgeon/provider, stored here so that it can be synced across deployments to be shown in the chart review.
+    , edg.DX_NAME                                       [Operation Description]
+    , specMap2.TREAT_FUNC_CODE_C                                    [Specialty Code]                                --need the mapping table from appendix 3 (or is it in Epic?)
+    , zcSpec.NAME                                       [Specialty Description]                         --need the mapping table from appendix 3 (or is it in Epic?)
+    , zcDepSpec.NAME                                    [Department Specialty Epic]                             --v7
+    , svcMap2.TREAT_FUNC_CODE_C                             [Service Code]              
+    , zcSvc.NAME                                        [Service Description]       
+    , coalesce(zcPatSvcComp.NAME, zcPatSvc.NAME, zcPatSvcWal.NAME)              [Specialty Service Description Epic]   --V1
+    , dep.SPECIALTY_DEP_C       --v7
+    , coalesce(zcPatSvcComp.HOSP_SERV_C, zcPatSvc.HOSP_SERV_C, zcPatSvcWal.HOSP_SERV_C)     HOSP_SERV_C                                 --v7 end
+    , null                                                                                  [Currently_Suspended]  --v6 handled later
+    , null                                                                                  [TotalDaysSuspended]  --v6 handled later
+    , datediff(week,wli.DECIDED_TO_ADM_DT, coalesce(pe5comp.APPT_START_UTC_DTTM, GetDate()))
+                                                        [Weeks_Waiting]                                 --consider Dean's logic as well
+    , datediff(month,wli.DECIDED_TO_ADM_DT, coalesce(pe5comp.APPT_START_UTC_DTTM, GetDate()))           
+                                                        [Months_Waiting]
+    , datediff(day,wli.DECIDED_TO_ADM_DT, coalesce(pe5comp.APPT_START_UTC_DTTM, GetDate()))         
+                                                        [Total_Days_Waiting]                        
+    , coalesce(zcRegEnc2.NAME, zcPmtCls.NAME)           [Contract ID]               --use EPT 10759 first, then EPT 2505
+    , zcRegEnc1.NAME                                        [Contract Description]      --v7 remove defaulting 
+    , zcRegEnc4.NAME                                                [BTMPAC Flag]                     --v10
+    , zcRegEnc4comp.NAME                                            [BTMPAC Flag - Completion Visit]  --v10
+        , cast(wli.ADDED_DT as date)                        [Original Date] /*v4 change to original date per David Reilly, format(pe5comp.APPT_START_UTC_DTTM, 'dd/MM/yyyy')                  --v4 change from - to / start */
+    , null                                                              [Current Date]  --v8 handle resets later, was cast(coalesce(resets.ResetDate, wli.ADDED_DT) as date) --v6 use new resets logic /*v4 change to first of declined end date or added date */
+    , null                                                                  [Reset Date]    --v8 handle resets later                            
+        , cast(pecomp.CONTACT_DATE as date)                                                             [Date Booked]  --v9 - change from pe5comp.APPT_START_UTC_DTTM   /*this seems like it should differ from original date.. */
+        , case when cast(pecomp.ENTRY_TIME as date) <= @runDate then pecomp.CONTACT_DATE else null end  [Date Booked - Booked on Report Run Date]  --v9 
+        , pecomp.ENTRY_TIME                                                                             [Completion Visit Created Date]  --v9
+    , cast(ept.BIRTH_DATE as date)                      [DOB]
+    , cast(@runDate as date)                        [WL Effective Date]  --v6 handle this based on run date /*v4 end */
+    , null                                                                  [MonthsWaiting_Timebands]
+    , null                                                                  [WeeksWaiting_Timebands]
+    , null                                  [Urgency Code]
+    , inHouse.PAT_ENC_CSN_ID                        InHouseCSN
+    , ept.PAT_ID                                PAT_ID
+    , ept.PAT_NAME                              PAT_NAME
+    , ept.PAT_MRN_ID                            MRN
+    , pe4.PAT_ENC_CSN_ID                            PAT_ENC_CSN_ID
+    , pe.CONTACT_DATE                           WaitListPatEncContactDate
+    , pe7.CONTACT_NUM                           WaitListPatEncContactNumber
+    , wli.COMP_VST_CSN_ID
+    , wli.COMPLETED_DT  --v9
+    , wli.CANCEL_EFF_DT --v9
+    , zcPatSvcComp.NAME                                                     CompletionVisitService  --v9
+    , zcPatSvc.NAME                                                         WaitListVisitService    --v9
+    , zcPatSvcWal.NAME                                                      WaitListEnteredService  --v9
+    ,ZCRP.NAME                                                              [WL Priority]
+    ,case when op.order_type_c = 87 then 'Yes' else 'No' end as 'Endoscopy' 
+
+ 
+    ,wli.PRIORITY_C
+into #details
+from WAITING_LIST_INFO wli
+inner join VALID_PATIENT vp on vp.PAT_ID = wli.PAT_ID 
+left join DATE_DIMENSION ddToday on ddToday.CALENDAR_DT = CAST(GetDate() as date)
+left join PAT_ENC_4 pe4 on pe4.WAITING_LIST_ID = wli.WAITING_LIST_ID
+left join PAT_ENC pe on pe.PAT_ENC_CSN_ID = pe4.PAT_ENC_CSN_ID
+left join PAT_SURG_DATA on pe4.PAT_ENC_CSN_ID = PAT_SURG_DATA.pat_enc_csn_id --v23
+left join PAT_ENC_HSP peh on peh.PAT_ENC_CSN_ID = pe4.PAT_ENC_CSN_ID
+left join PATIENT ept on ept.PAT_ID = wli.PAT_ID
+ 
+left join PAT_ENC_7 pe7 on pe7.PAT_ENC_CSN_ID = pe4.PAT_ENC_CSN_ID                  --just for contact number
+ 
+left join PAT_ENC_WT_LST_DP pewlp on pewlp.PAT_ENC_CSN_ID = pe4.PAT_ENC_CSN_ID
+    and pewlp.LINE = 1                                                              
+ 
+left join PAT_ENC pecomp on pecomp.PAT_ENC_CSN_ID = wli.COMP_VST_CSN_ID     --v9
+left join PAT_ENC_5 pe5comp on pe5comp.PAT_ENC_CSN_ID = wli.COMP_VST_CSN_ID
+left join PAT_ENC_4 pe4comp on pe4comp.PAT_ENC_CSN_ID = wli.COMP_VST_CSN_ID       --V10
+left join PAT_ENC_HSP pehComp on pehComp.PAT_ENC_CSN_ID = pe5comp.PAT_ENC_CSN_ID  --V1
+ 
+left join CLARITY_POS trust on trust.POS_ID = wli.SITE_ID                               
+left join CLARITY_DEP dep on dep.DEPARTMENT_ID = pe.EFFECTIVE_DEPT_ID
+left join CLARITY_LOC loc on loc.LOC_ID = dep.ADT_PARENT_ID
+ 
+left join PATIENT_3 ept3 on ept3.PAT_ID = ept.PAT_ID                               -- v11 10/06/24 another lookup for Hospital Name
+left join CLARITY_DEP depFirst on depFirst.DEPARTMENT_ID = ept3.FIRST_APPT_DEPT_ID
+left join CLARITY_LOC locFirst on locFirst.LOC_ID = depFirst.REV_LOC_ID
+left join CLARITY_LOC locPrimary on locPrimary.LOC_ID = pe.PRIMARY_LOC_ID          -- v11 end
+ 
+left join CLARITY_SER serCon on serCon.PROV_ID = pewlp.PROV_ID
+left join WAITING_LIST_REP_PROV wlrp on wlrp.WAITING_LIST_ID = wli.WAITING_LIST_ID
+    and wlrp.LINE = 1
+left join CLARITY_SER serConWl on serConWl.PROV_ID = wlrp.REP_PROV_ID
+
+ 
+--v13 
+left join PAT_ENC_WT_LST_ORD waitOrd on waitOrd.PAT_ENC_CSN_ID = pe4.PAT_ENC_CSN_ID     --get order associated with waiting list
+    and waitOrd.LINE = 1
+left join ORD_SPEC_QUEST waitLql on waitLql.ORDER_ID = waitOrd.ORDER_PROC_ID and waitLql.ORD_QUEST_ID = '4431233414'  --lead consultant question
+left join PAT_OR_ADM_LINK eptOrc on eptOrc.PAT_ENC_CSN_ID = pe4.PAT_ENC_CSN_ID
+left join OR_CASE_ALL_SURG surg on surg.OR_CASE_ID = eptOrc.CASE_ID                     --get the surgeon from the case
+    and surg.LINE = 1
+left join CLARITY_SER serLql on serLql.PROV_ID = waitLql.ORD_QUEST_RESP 
+left join CLARITY_SER serSurg on serSurg.PROV_ID = surg.SURG_ID
+--v13 end
+ 
+--endo orders column
+LEFT OUTER JOIN ORDER_PROC OP ON OP.ORDER_PROC_ID = waitOrd.ORDER_PROC_ID
+
+ 
+left join HSP_ADMIT_DIAG pehDx on pehDx.PAT_ENC_CSN_ID = pe4.PAT_ENC_CSN_ID
+    and pehDx.LINE = 1                                                              
+left join CLARITY_EDG edg on edg.DX_ID = pehDx.DX_ID
+ 
+left join WAITING_LIST_REP_PROC walEap on walEap.WAITING_LIST_ID = wli.WAITING_LIST_ID
+    and walEap.LINE = 1
+left join CLARITY_EAP eap on eap.PROC_ID = walEap.REP_PROC_ID
+left join CLARITY_EAP eapOrder on eapOrder.PROC_ID = wli.ORDER_PROC_ID
+ 
+left join WAITING_LIST_REP_SURGPROC walSurg on wli.WAITING_LIST_ID = walSurg.WAITING_LIST_ID    --V1.1              --added 11/21/23
+    and walSurg.LINE = 1 
+left join OR_PROC orProc on orProc.OR_PROC_ID = walSurg.REP_OR_PROC_ID
+left join CLARITY_EAP eapOrProc on eapOrProc.PROC_ID = orProc.CHARGE_CODE_ID                    --V1.1 end
+ 
+left join PAYMENT_CLASS pmtCls on pmtCls.PAT_ENC_CSN_ID = pe4.PAT_ENC_CSN_ID
+    and pmtCls.LINE = 1
+left join ZC_PMT_CLASS zcPmtCls on zcPmtCls.PMT_CLASS_C = pmtCls.PMT_CLASS_C
+ 
+left join REGADDL_ENC regEnc on regEnc.PAT_ENC_CSN_ID = pe4.PAT_ENC_CSN_ID
+left join REGADDL_ENC regEncComp on regEncComp.PAT_ENC_CSN_ID = pe4.PAT_ENC_CSN_ID    --v10
+left join SURG_SVC_HOSP_SVC_MAP SurgToHosp ON wli.REP_OR_SERVICE_C = SurgToHosp.SURG_FOR_HOSP_SVC_C
+    and SurgToHosp.Facility_ID = 1
+ 
+left join ZC_PAT_ADMIN_CAT zcAdmCat on zcAdmCat.PAT_ADMIN_CAT_C = pe4.ADMIN_CAT_CODE_C
+left join ZC_SEX zcSex on zcSex.RCPT_MEM_SEX_C = ept.SEX_C
+left join ZC_ELECT_ADMSN_TYPE zcElAdmType on zcElAdmType.ELECT_ADMSN_TYPE_C = wli.ELECT_ADMSN_TYPE_C
+left join ZC_INTENDED_MGMT zcIM on zcIM.INTENDED_MGMT_C = wli.INTENDED_MGMT_C
+left join ZC_SPECIALTY_DEP zcDepSpec on zcDepSpec.SPECIALTY_DEP_C = dep.SPECIALTY_DEP_C
+left join ZC_REGADDL_ENC_1 zcRegEnc1 on zcRegEnc1.REGADDL_ENC_1_C = regEnc.REGADDL_ENC_1_C
+left join ZC_REGADDL_ENC_2 zcRegEnc2 on zcRegEnc2.REGADDL_ENC_2_C = regEnc.REGADDL_ENC_2_C
+left join ZC_REGADDL_ENC_4 zcRegEnc4 on zcRegEnc4.REGADDL_ENC_4_C = regEnc.REGADDL_ENC_4_C     --V10
+left join ZC_REGADDL_ENC_4 zcRegEnc4comp on zcRegEnc4comp.REGADDL_ENC_4_C = regEncComp.REGADDL_ENC_4_C     --V10
+--left join ZC_DECLINED_REASON zcDec on zcDec.DECLINED_REASON_C = declDates.RSN_DT_DECLINED_C
+left join ZC_WAITING_LIST_STATUS zcWSts on wli.STATUS_C = zcWSts.WAITING_LIST_STATUS_C
+left join ZC_PAT_SERVICE zcPatSvc on zcPatSvc.HOSP_SERV_C = peh.HOSP_SERV_C                    --V1
+left join ZC_PAT_SERVICE zcPatSvcComp on zcPatSvcComp.HOSP_SERV_C = pehComp.HOSP_SERV_C        --V1
+left join ZC_PAT_SERVICE zcPatSvcWal on zcPatSvcWal.HOSP_SERV_C = wli.REP_ADM_SERVICE_C        --V1
+ 
+left join SPEC_TFC_MAP specMap2 on specMap2.SPECIALTY_C = dep.SPECIALTY_DEP_C     --v7
+left join SERV_TFC_MAP svcMap2 on svcMap2.HOSP_SERV_C = coalesce(zcPatSvcComp.HOSP_SERV_C, SurgToHosp.HOSP_FOR_SURG_SVC_C, zcPatSvc.HOSP_SERV_C, zcPatSvcWal.HOSP_SERV_C)      --v7
+left join ZC_TREAT_FUNC_CODE zcSpec on zcSpec.TREAT_FUNC_CODE_C = specMap2.TREAT_FUNC_CODE_C
+left join ZC_TREAT_FUNC_CODE zcSvc on zcSvc.TREAT_FUNC_CODE_C = svcMap2.TREAT_FUNC_CODE_C
+left join #endoPri pri on pri.waiting_list_id=wli.waiting_list_id
+LEFT JOIN ZC_RFL_PRIORITY zcrp on zcrp.PRIORITY_C = WLI.PRIORITY_C --v20
+/*
+maternity episode check
+*/
+outer apply (
+    select MAX(EPISODE.EPISODE_ID) EPISODE_ID                  
+    FROM EPISODE
+    INNER JOIN EPISODE_DEF ON EPISODE.SUM_BLK_TYPE_ID = EPISODE_DEF.EPISODE_DEF_ID
+    WHERE NULLIF( EPISODE.STATUS_C, 3 ) IS NOT NULL
+        AND EPISODE_DEF.EPISODE_TYPE_C IN (1, 13)
+        AND EPISODE.PAT_LINK_ID = ept.PAT_ID
+        AND EPISODE.START_DATE >= @runDate      
+        AND EPISODE.END_DATE <= @runDate
+    GROUP BY EPISODE.PAT_LINK_ID                          --v15 remove unnecessary group level; had also grouped by episode_id
+) ob
+ 
+/*
+In-house check
+   Checking for PAT_ENC_HSP at same time
+*/
+outer apply (
+    select max(pehSub.PAT_ENC_CSN_ID) PAT_ENC_CSN_ID
+    from PAT_ENC_HSP pehSub 
+    where pehSub.PAT_ID = pe4.PAT_ID                                                    --same patient
+        and pehSub.PAT_ENC_CSN_ID <> pe4.PAT_ENC_CSN_ID                                 --different visit
+        and cast(pehSub.HOSP_ADMSN_TIME as date) <= @runDate
+        and cast(coalesce(pehSub.HOSP_DISCH_TIME, '12/31/2099') as date) >= @runDate
+                and pehSub.ADT_PATIENT_STAT_C not in (1,3,5,6)                  --v5 3/15/24 exclude pre-admit, discharge, LOV, outpatient  --v15 change peh to pehSub to properly check in house
+    group by pehSub.PAT_ID
+) inHouse
+
+ 
+--v2 add hospital from order question for Lumens  
+--left join PAT_ENC_WT_LST_ORD pewlo on pewlo.PAT_ENC_CSN_ID = pe.PAT_ENC_CSN_ID  --v15 comment duplicate join
+--  and pewlo.LINE = 1
+outer apply (
+    select max(osqSub.ORD_QUEST_RESP) hospital
+    from ORD_SPEC_QUEST osqSub
+    where osqSub.ORD_QUEST_ID = '77700000026'
+        and osqSub.ORDER_ID = waitOrd.ORDER_PROC_ID
+    group by osqSub.ORDER_ID
+) lqlHosp
+
+ 
+where
+        wli.SITE_ID in ({{C_TRUST}})                                                    --v9
+    and wli.ADDED_DT <= @runDate    
+    and (pri.rn='1' or pri.rn is null)--only select if not an endo procedure or is the primary
+    and coalesce(wli.CANCEL_EFF_DT, wli.COMPLETED_DT, '12/31/2099') > @runDate      --v9
+ 
+--non test patients
+    and vp.IS_VALID_PAT_YN = 'Y'
+ 
+-- include elective waits
+    --and zcElAdmType.NAME like 'Elective%' 
+    and wli.ELECT_ADMSN_TYPE_C in ({{C_ELECTIVE_ADMISSION_TYPE}})           --(2,3)     --Elective Wait, Elective Booked
+                                    
+-- service is consultant led - no consultant check needed as a waiting list makes this implicit
+ 
+--wait list is active - wait/scheduled
+    --and wli.STATUS_C in (1,2)  --v9
+ 
+--exclusions 
+-- exclude patients waiting for a planned admission; those with a given proposed date of admission - status check gets this
+ 
+-- exclude Patients waiting for admission as either a regular day or regular night attender;
+    --and wli.INTENDED_MGMT_C in (1,2)                          --don't check this but rather the waiting list type day admit and inpatient  --3267 rows with this; 23911 without includes outpatient which sounds like it shouldn't be include
+    and wli.INTENDED_MGMT_C not in (4,5)                            --V1 do exclude day/night admit series though as unrelated lists
+    and wli.WAITING_LIST_TYPE_C in (2,3,4)                          --V1 include all types except outpatient
+ 
+-- exclude patients currently suspended for social reasons
+-- exclude patients currently suspended for medical reasons
+--  and coalesce(declDates.RSN_DT_DECLINED_C,0) not in (                    --v6 do not remove suspensions since they want the suspendedYN column                           
+--      5       /*Personal Reasons - Suspension */
+--      , 4     /*Illness - Suspension */
+--      , 3     /*Clinical Reasons - Suspension */
+--      , 2     /*Business - Suspension */
+--      , 1     /*Holiday - Suspension */
+--      , 14        /*Data Migration Suspension */
+--  )
+    
+-- exclude maternity cases (i.e. pregnant and recently pregnant women awaiting admission to a maternity ward) except where the intention is to terminate pregnancy;
+    and ob.EPISODE_ID is null       
+ and coalesce(peh.HOSP_SERV_C,0) not in (200,23,         /*exclude ob --V1 11/27/23, V3 add 23 */ 
+    269, 293) --256, 269, 293, 305, 306 ,67)         --v14 - add non-community dentistry back in /*exclude dentistry --V2*/
+ and coalesce(wli.REP_ADM_SERVICE_C,0) not in (200,23,   /*exclude ob --V1 11/27/23, V3 add 23  */
+    269, 293) --256, 269, 293, 305, 306 ,67)         --v14 - add non-community dentistry back in /*exclude dentistry --V2*/
+ and coalesce(pehComp.HOSP_SERV_C,0) not in (200,23,     /*exclude ob --V3 12/5/23 */
+    269, 293) --256, 269, 293, 305, 306 ,67)         --v14 - add non-community dentistry back in /*exclude dentistry --V3*/
+ 
+ and {{IN_PROPERTY_OPT [[ pe.EFFECTIVE_DEPT_ID ]] [[C_DEPARTMENT]] }}    --V12
+
+ 
+-- exclude awaiting care or treatment but already using a bed within the hospital for other treatment
+    and inHouse.PAT_ENC_CSN_ID is null                                                              
+ 
+order by wli.WAITING_LIST_ID
+;
+ 
+--v8 new resets handling
+select d.ID
+    , max(coalesce(addResets.DECLINED_END_DATE, '12/31/2099')) ResetDate --handle case where there is no end date
+into #resets
+from APPT_DECL_DATES addResets
+inner join #details d on d.PAT_ENC_CSN_ID = addResets.PAT_ENC_CSN_ID
+where addResets.RSN_DT_DECLINED_C in (8,10,11,13)         --clock reset
+  and addResets.PAT_ENC_CSN_ID = d.PAT_ENC_CSN_ID
+  and coalesce(addResets.DECLINED_END_DATE,'12/31/2099') < @runDate     --reset at or before run date; use end date so we don't consider reset if it is before the run date
+  and addResets.DECLINED_END_DATE> convert(date,d.[Date on Wait List],103) -- reset needs to be after whatever the current date on list is
+group by d.ID
+
+ 
+insert into #resets
+select d.ID
+    ,MAX(COALESCE(resets.declined_end_date, '12/31/2099')) ResetDate    --v18 Updated column name
+FROM OR_CASE_DECLINED_DATE resets                       --v18 Change for Surgical Resets
+INNER JOIN PAT_OR_ADM_LINK link ON link.CASE_ID = resets.CASE_ID        --v18 Change for Surgical Resets
+INNER JOIN #details d ON d.COMP_VST_CSN_ID = link.OR_LINK_CSN           --v18 Change for Surgical Resets
+ 
+where 
+    resets.DECLINED_REASON_C IN (8,10,11,13)                --v18 Change for Clock Reset
+    AND COALESCE(resets.declined_end_date,'12/31/2099') < @runDate      --v18 Change reset at or before run date
+    and resets.DECLINED_END_DATE>convert(date,d.[Date on Wait List],103) --reset at or before run date; use end date so we don't consider reset if it is before the run date
+group by id
+ 
+select id,max(ResetDate) 'reset date'
+into #maxreset
+from #resets
+group by ID
+ 
+select 
+  d.[ID]
+  , d.[Year Month]
+  , d.[Board Name]
+  , d.[Trust]
+  , d.[Hospital Name]
+  , d.[Department]
+  , d.[DPC]
+  , d.[NHS Number]
+  , d.[Postcode]
+  , d.[Age]
+  , d.[Age at wait list scheduled]    --v9
+  , d.[Sex]
+  , d.[Status]
+  , d.[Consultant Name]
+  , d.[Consultant Type]
+  , d.[Category Patient Description]
+  , d.[Date on Wait List]
+  , d.[Expected Method of Admission]
+  , d.[Expected Method of Admission Desc]
+  , d.[Intended Management]
+  , d.[Intended Management Description]
+  , d.[IntendedPrim.ProcDesc]
+  , d.[IntendedPrimaryProcedureCode]
+  , d.[IntendedPrim.ProcDescFreeText]
+  , d.[Operation Description]
+  , d.[Specialty Code]
+  , d.[Specialty Description]
+  , d.[Department Specialty Epic]           
+  , d.[Service Code]                
+  , d.[Service Description]     
+  , d.[Specialty Service Description Epic] 
+  , d.SPECIALTY_DEP_C       
+  , d.HOSP_SERV_C       
+  , d.[Contract ID]
+  , d.[Contract Description]
+  , d.[BTMPAC Flag]                     --v10
+  , d.[BTMPAC Flag - Completion Visit]  --v10
+  , case when coalesce(d.[BTMPAC Flag], d.[BTMPAC Flag - Completion Visit]) is not null then 'Y' else 'N' end BTMPACFlagYN  --v10
+  , d.[Original Date]
+  , cast(coalesce(reset.[reset date],d.[original date]) as date)        [Current Date]  
+  , reset.[reset date]  
+  , d.[Date Booked]
+  , d.[Date Booked - Booked on Report Run Date]  --v9 
+  , d.[Completion Visit Created Date]            --v9
+  , d.DOB
+  , d.[WL Effective Date]
+  , d.COMPLETED_DT  --v9
+  , d.CANCEL_EFF_DT --v9
+  , d.[Urgency Code]
+  , d.[InHouseCSN]
+  , d.[PAT_ID]
+  , d.[PAT_NAME]
+  , d.[MRN]
+  , d.[PAT_ENC_CSN_ID]
+  , cast(d.[WaitListPatEncContactDate] as date) [WaitListPatEncContactDate]     --v19
+  , d.[WaitListPatEncContactNumber]
+  , d.CompletionVisitService  --v9
+  , d.WaitListVisitService    --v9
+  , d.WaitListEnteredService  --v9
+  , d.[wl priority]  --v20
+  ,d.PRIORITY_C --v20
+  ,d.[Endoscopy]
+ 
+into #details2 
+from #details d
+left join #maxreset reset on reset.ID=d.ID
+;
+--v8 end
+
+ 
+--get the distinct CSN list
+select distinct d.PAT_ENC_CSN_ID
+    , d.[Current Date] 
+into #csnList
+from #details2 d                   --v7
+;
+ 
+-- get the wait list suspensions
+insert into #suspensionsByCsn
+select distinct
+    addSusp.PAT_ENC_CSN_ID
+    , dd.CALENDAR_DT
+    , case when dd.CALENDAR_DT = @runDate then 1 else 0 end currentlySuspended
+from APPT_DECL_DATES addSusp
+inner join PAT_ENC_4 pe4Susp on pe4Susp.PAT_ENC_CSN_ID = addSusp.PAT_ENC_CSN_ID
+inner join #csnList cl on cl.PAT_ENC_CSN_ID = pe4Susp.PAT_ENC_CSN_ID
+inner join DATE_DIMENSION dd on dd.CALENDAR_DT >= addSusp.DECLINED_DATE
+    and dd.CALENDAR_DT <= coalesce(addSusp.DECLINED_END_DATE,'12/31/2099') 
+where addSusp.RSN_DT_DECLINED_C in (1,2,3,4,5,6,7,14) 
+    and dd.CALENDAR_DT <= @runDate                                                  --only count suspensions up to the run date
+    and dd.CALENDAR_DT >= cl.[Current Date]                                         --only count suspensions after the reset date
+;
+ 
+-- get the case suspensions
+insert into #suspensionsByCsn
+select distinct
+    orc.PAT_ENC_CSN_ID
+    , dd.CALENDAR_DT
+    , case when dd.CALENDAR_DT = @runDate then 1 else 0 end currentlySuspended
+from PAT_OR_ADM_LINK orc
+inner join #csnList cl on cl.PAT_ENC_CSN_ID = orc.PAT_ENC_CSN_ID
+inner join OR_CASE_DECLINED_DATE susp on susp.CASE_ID = orc.CASE_ID
+inner join DATE_DIMENSION dd on dd.CALENDAR_DT >= susp.DECLINED_START_DATE
+    and dd.CALENDAR_DT <= coalesce(susp.DECLINED_END_DATE,'12/31/2099') 
+where susp.DECLINED_REASON_C in (1,2,3,4,5,6,7,14) 
+    and dd.CALENDAR_DT <= @runDate                                                  --only count suspensions up to the run date
+    and dd.CALENDAR_DT >= cl.[Current Date]                                         --only count suspensions after the reset date
+;
+ 
+--Seems very unlikely but just in case we have duplicates now in #suspensionsByCsn make sure we have the distinct list
+insert into #suspensionsByCsnDistinct
+select distinct
+    susp.PAT_ENC_CSN_ID
+    , susp.calendarDt
+    , susp.currentlySuspended
+from #suspensionsByCsn susp 
+;
+ 
+/***************************************v17***************************************************/
+SELECT wal.WAITING_LIST_ID, p.PAT_MRN_ID,WaitingCSN.PAT_ENC_CSN_ID,BTMPACWaiting.NAME BTMPACWaiting,wal.COMP_VST_CSN_ID,BTMPACCompleted.NAME BTMPACCompleted,
+    case when coalesce(BTMPACWaiting.Name,BTMPACCompleted.Name) is not null then 'Y' else 'N' end BTMPACFlagYN
+    INTO #BTMPAC
+    FROM Waiting_List_Info WAL
+ 
+    JOIN PAT_ENC_4 WaitingCSN ON WAL.WAITING_LIST_ID=WaitingCSN.WAITING_LIST_ID
+    JOIN PATIENT p ON WAL.PAT_ID = p.PAT_ID
+    LEFT JOIN REGADDL_ENC BTMPACWait on WaitingCSN.PAT_ENC_CSN_ID=BTMPACWait.PAT_ENC_CSN_ID
+    LEFT JOIN REGADDL_ENC BTMPACComp on wal.COMP_VST_CSN_ID=BTMPACComp.PAT_ENC_CSN_ID
+ 
+    LEFT JOIN ZC_REGADDL_ENC_4 BTMPACWaiting ON BTMPACWait.REGADDL_ENC_4_C=BTMPACWaiting.REGADDL_ENC_4_C
+    LEFT JOIN ZC_REGADDL_ENC_4 BTMPACCompleted on BTMPACComp.REGADDL_ENC_4_C=BTMPACCompleted.REGADDL_ENC_4_C
+/***************************************v17****************************************************/
+ 
+select d.[ID]
+    ,d.[Year Month]
+    ,d.[Board Name]
+    ,d.[Trust]
+    ,d.[Hospital Name]
+    ,d.[Department]
+    ,d.[DPC]
+    ,d.[NHS Number]
+    ,d.[Postcode]
+    ,left(d.[Postcode],4) [Postcode_4]
+    ,d.[Age]
+        ,d.[Age at wait list scheduled]    --v9
+        ,floor(round(DATEDIFF(hour,d.DOB, cast(d.[Original Date] as date))/8766.0, 2)) [Age at current reset date]  --v9 
+    ,d.[Sex]
+    ,d.[Status]
+    ,d.[Consultant Name]
+    ,d.[Consultant Type]
+    ,d.[Category Patient Description]
+    ,d.[Date on Wait List]
+    ,d.[Expected Method of Admission]
+    ,d.[Expected Method of Admission Desc]
+    ,d.[Intended Management]
+    ,d.[Intended Management Description]
+    ,d.[IntendedPrim.ProcDesc]
+    ,d.[IntendedPrimaryProcedureCode]
+    ,d.[IntendedPrim.ProcDescFreeText]
+    ,d.[Operation Description]
+    ,d.[Specialty Code]
+    ,d.[Specialty Description]
+    ,d.[Department Specialty Epic]          --v7 
+    ,d.[Service Code]               
+    ,d.[Service Description]        
+    ,d.[Specialty Service Description Epic]  
+    ,d.SPECIALTY_DEP_C      
+    ,d.HOSP_SERV_C                          --v7 end
+    --,d.[Currently_Suspended]
+    --,d.[TotalDaysSuspended]
+    ,case when suspensions.currentlySuspended01 = 1 then 'Y' else 'N' end               [Currently_Suspended]
+    ,suspensions.suspDays                                       [TotalDaysSuspended]
+    --,d.[Weeks_Waiting]                                                                                [Weeks_Waiting_OLD]             --TESTING delete
+    --,d.[Months_Waiting]                                                                               [Months_Waiting_OLD]            --TESTING delete
+    --,d.[Total_Days_Waiting]                                                                           [Total_Days_Waiting_OLD]        --TESTING delete
+    --v15 - removed the +1 from dateadd(day,-coalesce(suspensions.suspDays,0)+1 as that overcounted days
+    ,floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7)      [Weeks_Waiting]     --note current date here is the reset date or the original date if no reset date
+    ,round(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))*1.0/7,2)      [Weeks_Waiting_Raw] --v8 added as reqeusted in CH3 
+    ,floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166)    [Months_Waiting]    --add floor to get round down, 365/12=30.4166
+    ,round(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166,2) [Months_Waiting_Raw]   
+    ,datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))                  [Total_Days_Waiting]
+    , dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))                                 RunDate_Minus_SuspDays          --this gets an adjusted date for wait calculation subtracting out the suspension days
+    ,d.[Contract ID]
+    ,d.[Contract Description]
+        ,d.[BTMPAC Flag]                                   --v10
+        ,d.[BTMPAC Flag - Completion Visit]                --v10  
+        ,d.BTMPACFlagYN                                         [BTMPAC Flag YN]      --v10
+    ,format(d.[Original Date], 'dd/MM/yyyy')                [Original Date]
+        ,format(dateadd(month,-3,d.[Original Date]), 'MM')  [Fiscal Month - Original Date]
+        ,datename(YEAR,  DATEADD(M,-3,d.[Original Date])) +'/'+ cast((datepart(YEAR,  DATEADD(M,-3,d.[Original Date])) + 1) %100 as varchar(2)) [Fiscal Year - Original Date]
+    ,format(d.[Current Date], 'dd/MM/yyyy')                 [Current Date]
+    ,format(d.[Date Booked], 'dd/MM/yyyy')                  [Date Booked]
+    ,format(d.[Date Booked - Booked on Report Run Date], 'dd/MM/yyyy')    [Date Booked - Booked on Report Run Date]  --v9 
+        ,format(d.[Completion Visit Created Date], 'dd/MM/yyyy')              [Completion Visit Created Date]            --v9
+    ,format(d.[DOB], 'dd/MM/yyyy')                          [DOB]
+    ,format(d.[WL Effective Date], 'dd/MM/yyyy')            [WL Effective Date]
+        ,format(d.COMPLETED_DT, 'dd/MM/yyyy')                  [WL Completetion Date]  --v9
+        ,format(d.CANCEL_EFF_DT, 'dd/MM/yyyy')                 [WL Effective Removal Date] --v9
+    --v15 - removed the +1 from dateadd(day,-coalesce(suspensions.suspDays,0)+1 as that overcounted days
+ 
+-------------------------------------------------------------------------------------------------------------------------------------------------------------
+/*  OLD
+, CASE                                                                    --v7 do the timebands here to use the correct wait days
+            WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) <= 6 THEN '00-06 Months'            
+            WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) >= 7 
+                AND floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) <= 13 THEN '07-13 Months'
+            WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) >= 14 
+                AND floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) <= 21 THEN '14-21 Months'
+            WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) >= 22 
+                AND floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) <= 26 THEN '22-26 Months'
+            WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) >= 27 
+                AND floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) <= 52 THEN '27-52 Months'
+            WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) >= 53 THEN '53+ Months'
+            ELSE NULL
+        END AS                                          [MonthsWaiting_Timebands]
+, CASE 
+        WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) <= 6 THEN '00-06 Weeks'
+        WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) >= 7 
+            AND floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) <= 13 THEN '07-13 Weeks'
+        WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) >= 14 
+            AND floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) <= 21 THEN '14-21 Weeks'
+        WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) >= 22 
+            AND floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) <= 26 THEN '22-26 Weeks'
+        WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) >= 27 
+            AND floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) <= 52 THEN '27-52 Weeks'
+        WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) >= 53 THEN '53+ Weeks' 
+        ELSE NULL
+        END                                             [WeeksWaiting_Timebands]
+ 
+*/
+--OLD 
+    , CASE WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) <= 6 
+            THEN 1
+            ELSE NULL END AS '00-06 Weeks'
+    , CASE WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) >= 7 
+            AND floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) <= 13 
+            THEN 1
+            ELSE NULL END AS '07-13 Weeks'
+    , CASE WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) >= 14 
+            AND floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) <= 21 
+            THEN 1
+            ELSE NULL END AS '14-21 Weeks'
+    , CASE WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) >= 22 
+            AND floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) <= 26 
+            THEN 1
+            ELSE NULL END AS '22-26 Weeks'
+    , CASE WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) >= 27 
+            AND floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) <= 52 
+            THEN 1
+            ELSE NULL END AS '27-52 Weeks'
+    , CASE WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) > 52 
+            THEN 1
+            ELSE NULL END AS '52+ Weeks'
+    , CASE WHEN floor(datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/7) > 26 
+            THEN 1
+            ELSE NULL END AS '26+ Weeks'
+ 
+--------------------------------------------------------------------------------------------------------------------------------------------------------  
+ 
+--V22- UPDATED TIMEBANDS
+   , CASE                                                                   
+   WHEN (datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) <= 6 THEN '00-06 Months'            
+   WHEN (datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) > 6 
+    AND (datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) <= 13 THEN '>06-13 Months'
+   WHEN (datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) > 13 
+    AND (datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) <= 21 THEN '>13-21 Months'
+   WHEN (datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) > 21 
+    AND (datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) <= 26 THEN '>21-26 Months'
+   WHEN (datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) > 26 
+    AND (datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) <= 52 THEN '>26-52 Months'
+   WHEN (datediff(DAY,d.[Current Date],dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate)))/30.4166) > 52 THEN '>52+ Months'
+   ELSE NULL
+  END AS           [MonthsWaiting_Timebands]
+ 
+   , CASE 
+    WHEN (case when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) < 0 then 0 
+   else datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) end)  <= 42 THEN '00-06 Weeks'
+   when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 42 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 91 then '>6-13 Weeks'
+ 
+ when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 91 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 147 then '>13-21 Weeks'
+ when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 147 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 182 then '>21-26 Weeks'
+         when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 182 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 364 then '>26-52 Weeks'
+         when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 364 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 455 then '>52-65 Weeks'
+         when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 455 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 546 then '>65-78 Weeks'
+         when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 546 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 637 then '>78-91 Weeks'
+         when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 637 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 728 then '>91-104 Weeks'
+            when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 728 then '>104 Weeks'
+   ELSE NULL
+  END            [WeeksWaiting_Timebands]
+ 
+--NEW V22
+  ,CASE WHEN (case when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) < 0 then 0 
+        else datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) end)  <= 42 THEN 1 else null end as '0-6 Weeks'
+   ,case when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 42 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 91 then 1 else Null end as '>6-13 Weeks'
+ ,case when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 91 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 147 then 1 else Null end as'>13-21 Weeks'
+,case when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 147 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 182 then 1 else Null end as '>21-26 Weeks'
+,case when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 182 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 364 then 1 else Null end as '>26-52 Weeks'
+,case when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 364 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 455 then 1 else Null end as '>52-65 Weeks'
+,case when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 455 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 546 then 1 else Null end as '>65-78 Weeks'
+,case when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 546 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 637 then 1 else Null end as '>78-91 Weeks'
+,case when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 637 and
+        datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) <= 728 then 1 else Null end as '>91-104 Weeks'
+,case when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 728 then 1 else Null end as '>104 Weeks'
+ 
+--totals
+,case when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 182 then 1 else Null end as '>26 Weeks'
+,case when datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0),(@runDate))) > 364 then 1 else Null end as '>52 Weeks'
+          
+    ,d.[Urgency Code]
+    ,d.[InHouseCSN]
+    ,d.[PAT_ID]
+    ,d.[PAT_NAME]
+    ,d.[MRN]
+    ,d.[PAT_ENC_CSN_ID]
+    ,d.[WaitListPatEncContactDate]
+    ,d.[WaitListPatEncContactNumber]
+        , d.CompletionVisitService  --v9
+        , d.WaitListVisitService    --v9
+        , d.WaitListEnteredService  --v9
+    ,d.[WL Priority] --v20
+    ,d.[PRIORITY_C]
+    ,d.[Endoscopy]
+from #details2 d                                  --v8
+LEFT JOIN #BTMPAC on d.ID = #BTMPAC.WAITING_LIST_ID  --v18
+outer apply (
+    select count(*) suspDays
+        , max(sbc.currentlySuspended) currentlySuspended01
+    from #suspensionsByCsnDistinct sbc 
+    where d.PAT_ENC_CSN_ID = sbc.PAT_ENC_CSN_ID
+    group by sbc.PAT_ENC_CSN_ID
+) suspensions
+--where d.id = 56520
+ 
+where d.[Current Date] <= @runDate                  --only show wait lists currently waiting
+--where datediff(DAY,d.[Current Date], dateadd(day,-coalesce(suspensions.suspDays,0)+1,(@runDate))) < 0 
+  and {{IN_PROPERTY_OPT [[case when suspensions.currentlySuspended01 = 1 then 'Y' else 'N' end]] [[C_CURRENTLY_SUSPENDED]]}}
+  and {{IN_PROPERTY_OPT [[ d.BTMPACFlagYN ]] [[C_INCLUDE_ONLY_BTMPAC_OR_EXCLUDE_BTMPAC]] }}
+  and {{IN_PROPERTY_OPT [[ d.[Service Code] ]] [[C_SPECIALTY]] }}
+  and {{NOT_IN_PROPERTY  [[ d.[PRIORITY_C] ]] [[C_EXCLUDE_PRIORITY]]}}
+  --and [IntendedPrimaryProcedureCode] <> 'DIA23' TBD- Northern to confirm elective admission type, WL order priority, and intended management for first therapy appt
+  ;
+ 
+ 
+--drop table #specMap;
+drop table #details;
+drop table #suspensionsByCsn; 
+drop table #suspensionsByCsnDistinct;
+drop table if exists #endoPri;
+drop table #csnList;
+drop table if exists #resets;         --v8 add resets temp tables
+drop table if exists #maxreset;
+drop table if exists #details2;
+drop table if exists #endoPri;      --v19
+drop table if exists #BTMPAC;       --v19
+
+
+ 
